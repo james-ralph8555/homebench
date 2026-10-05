@@ -15,7 +15,7 @@
 
 > Pre‑alpha notice: Expect breaking changes, instability, and potential data loss. OPFS persistence may fail on some browsers; do not rely on this version for critical data.
 
-## [Try It Online](https://homebench.casa)
+## [Try It Online](https://homebench.james-ralph.com)
 
 ## Usage
 
@@ -107,20 +107,16 @@ HomeBench now includes an AWS CDK app at `infra/` for static hosting on S3 + Clo
 # 1) Build static assets (writes to out/)
 npm run build
 
-# 2) Deploy certificate stack (ACM in us-east-1)
+# 2) Deploy site stack
 cd infra
 npm install
-npm run deploy:cert
-
-# 3) Deploy site stack
-# Replace CERT_ARN with output from step 2 to attach custom domains.
-npm run deploy:site -- -c certificateArn=CERT_ARN
+npm run deploy:site
 ```
 
 Notes:
-- Default domain is `homebench.casa` (override with `-c domainName=...`).
+- The domain (`homebench.james-ralph.com`) and the shared `*.james-ralph.com` ACM certificate ARN live in `infra/cdk.json` context. The certificate is owned by the portfolio repo's `NextjsPortfoliositeCertificateStack`.
+- The stack refuses to synthesize without `domainName` and `certificateArn`, so a deploy cannot silently strip the custom domain.
 - Override artifact path with `-c distPath=/absolute/path/to/out` if needed.
-- You can deploy the site stack without `certificateArn`; CloudFront will use its default domain.
 - `/duckdb/*/*.wasm` and `/duckdb/*/*.js` are deployed with immutable caching (`max-age=31536000`) and `Vary: Accept-Encoding` to preserve the old Amplify header behavior.
 
 ## Technical Documentation

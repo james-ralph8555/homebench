@@ -9,7 +9,6 @@
     "synth": "cdk synth",
     "deploy": "cdk deploy",
     "deploy:site": "npm run deploy -- HomebenchSiteStack",
-    "deploy:cert": "npm run deploy -- HomebenchCertificateStack",
     "destroy": "cdk destroy"
   },
   "devDependencies": {

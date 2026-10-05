@@ -55,8 +55,11 @@ export class HomebenchSiteStack extends Stack {
       )
     }
 
-    if (props.certificateArn && !props.domainName) {
-      throw new Error('domainName is required when certificateArn is provided.')
+    const { domainName, certificateArn } = props
+    if (!domainName || !certificateArn) {
+      throw new Error(
+        'domainName and certificateArn are required (set in infra/cdk.json context or pass -c). Deploying without them strips the custom domain from CloudFront.',
+      )
     }
 
     const siteBucket = new Bucket(this, 'SiteBucket', {
@@ -168,16 +171,12 @@ export class HomebenchSiteStack extends Stack {
       defaultRootObject: 'index.html',
       comment: 'Homebench static site distribution',
       errorResponses,
-      ...(props.certificateArn
-        ? {
-            certificate: acm.Certificate.fromCertificateArn(
-              this,
-              'DistributionCertificate',
-              props.certificateArn,
-            ),
-            domainNames: [props.domainName!, `www.${props.domainName!}`],
-          }
-        : {}),
+      certificate: acm.Certificate.fromCertificateArn(
+        this,
+        'DistributionCertificate',
+        certificateArn,
+      ),
+      domainNames: [domainName],
     })
 
     if (hasDist) {
