@@ -167,7 +167,7 @@ describe('importing', () => {
   it('warns about values that do not fit the chosen type', async () => {
     const file = new File(['code,n\n1,1\nx2,2\n,3\n'], 'codes.csv');
     const [table] = await importFile(file, 'codes.csv', { columns: [{ source: 'code', name: 'code', type: 'INTEGER' }, { source: 'n', name: 'n', type: null }] });
-    expect(table.warnings).toEqual(['1 value of "code" could not be read as INTEGER and became NULL']);
+    expect(table.warnings).toEqual(['code: 1 value does not fit, such as “x2”, and becomes empty']);
     expect(rowsOf('SELECT code FROM codes ORDER BY n')).toEqual([{ code: 1 }, { code: null }, { code: null }]);
   });
 

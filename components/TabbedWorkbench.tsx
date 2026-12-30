@@ -20,6 +20,7 @@ import { toast } from '@/lib/toast';
 import { formatDuration, formatRowCount, toErrorMessage } from '@/lib/utils';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { Button } from '@/components/ui/Button';
+import { EditTableDialog } from './EditTableDialog';
 import { ErrorBoundary } from './ErrorBoundary';
 import { exportWithNotice } from './ExportButton';
 import { FileDropOverlay } from './FileDropOverlay';
@@ -83,6 +84,7 @@ export const TabbedWorkbench: React.FC = () => {
   const [previewTable, setPreviewTable] = useState<string | null>(null);
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
   const [sqlForTable, setSqlForTable] = useState<string | null>(null);
+  const [tableToEdit, setTableToEdit] = useState<CatalogTable | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   // Default values that are the same on server and client to avoid hydration mismatches
   const [modifierKey, setModifierKey] = useState('Ctrl+');
@@ -228,6 +230,7 @@ export const TabbedWorkbench: React.FC = () => {
     describe: (name) => openQuery({ sql: `SELECT *\nFROM ${formatIdent(name)};`, label: `${name} columns` }, true, 'columns'),
     visualize: visualizeTable,
     export: (name, format) => void exportWithNotice(`FROM ${quoteIdent(name)}`, format),
+    edit: setTableToEdit,
     drop: (table) => void dropTable(table),
   }), [queryTable, openQuery, visualizeTable, dropTable]);
 
@@ -450,6 +453,20 @@ export const TabbedWorkbench: React.FC = () => {
             setSqlForTable(null);
             void refreshCatalog();
             toast({ variant: 'success', title: `Created ${name}`, action: { label: 'Query', onClick: () => queryTable(name) } });
+          }}
+        />
+      )}
+
+      {tableToEdit && (
+        <EditTableDialog
+          table={tableToEdit}
+          tables={catalog.tables}
+          onClose={() => setTableToEdit(null)}
+          onSaved={(name) => {
+            setTableToEdit(null);
+            setPreviewTable((previewed) => (previewed === tableToEdit.name ? name : previewed));
+            void refreshCatalog();
+            toast({ variant: 'success', title: `Changed ${name}` });
           }}
         />
       )}

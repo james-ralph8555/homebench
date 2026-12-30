@@ -54,3 +54,17 @@ export async function removeChart(id: number): Promise<void> {
 export async function restoreChart(chart: SavedChart): Promise<void> {
   await db.savedCharts.put(chart);
 }
+
+/** Let the charts of a table follow when it or its columns are renamed. Queries are left as they are. */
+export async function renameInCharts(table: string, newTable: string, columns: ReadonlyMap<string, string>): Promise<void> {
+  await db.transaction('rw', db.savedCharts, async () => {
+    await db.savedCharts.toCollection().modify((chart) => {
+      if (chart.source.kind !== 'table' || chart.source.name !== table) return;
+      chart.source = { kind: 'table', name: newTable };
+      for (const field of ['x', 'y', 'series', 'size'] as const) {
+        const name = chart.config[field];
+        if (name !== undefined) chart.config[field] = columns.get(name) ?? name;
+      }
+    });
+  });
+}

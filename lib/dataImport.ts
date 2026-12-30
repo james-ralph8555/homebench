@@ -3,6 +3,7 @@
  */
 
 import type { Table as ArrowTable } from 'apache-arrow';
+import { convertColumn, describeLoss } from './columnConversion';
 import { dataFormat } from './dataFormats';
 import { DuckDBManager } from './duckdbManager';
 import { executeDurableWrite, executeReadQuery } from './durableOperations';
@@ -193,13 +194,24 @@ export async function importFile(file: File, source = file.name, options: Import
   });
 }
 
-/** The rows of a plan with only the chosen columns, under their chosen names and types. Values that do not fit become NULL. */
-export function selectColumns(query: string, columns: readonly ColumnChoice[]): string {
-  const selected = columns.map(({ source, name, type }) => {
-    const column = quoteIdent(source);
-    return `${type ? `TRY_CAST(${column} AS ${type})` : column} AS ${quoteIdent(name)}`;
-  });
-  return `SELECT ${selected.join(', ')} FROM ${asSubquery(query)}`;
+/** The rows of a plan with only the chosen columns, under their chosen names and types. Says what does not fit them. */
+export async function selectColumns(query: string, columns: readonly ColumnChoice[]): Promise<{ query: string; warnings: string[] }> {
+  const from = asSubquery(query);
+  const described = (await executeReadQuery(`DESCRIBE ${query}`)) as ArrowTable;
+  const types = new Map(described.toArray().map((row) => [String(row.column_name), String(row.column_type)]));
+  const warnings: string[] = [];
+  const selected: string[] = [];
+  for (const { source, name, type } of columns) {
+    let column = quoteIdent(source);
+    if (type) {
+      const conversion = await convertColumn(from, { name: source, type: types.get(source) ?? '' }, type);
+      const loss = describeLoss(conversion);
+      if (loss) warnings.push(`${source}: ${loss}`);
+      column = conversion.sql;
+    }
+    selected.push(`${column} AS ${quoteIdent(name)}`);
+  }
+  return { query: `SELECT ${selected.join(', ')} FROM ${from}`, warnings };
 }
 
 /** Import the rows of a file, or of one sheet, as one table. */
@@ -211,9 +223,9 @@ async function importRows(
   { read, columns, tableName, replaces }: ImportOptions
 ): Promise<ImportedTable> {
   const create = async (options: ReadOptions | undefined): Promise<ImportedTable> => {
-    const { query, notes } = await planImport(registeredName, file, options);
-    const table = await createImportedTable(tableName ?? preferredName, source, columns ? selectColumns(query, columns) : query);
-    return { ...table, notes, warnings: await findLostValues(query, columns ?? []) };
+    const plan = await planImport(registeredName, file, options);
+    const { query, warnings } = columns ? await selectColumns(plan.query, columns) : { query: plan.query, warnings: [] };
+    return { ...(await createImportedTable(tableName ?? preferredName, source, query)), notes: plan.notes, warnings };
   };
   const table = await create(read).catch((error) => {
     // DuckDB takes the types of a CSV file from its beginning, which the rest can contradict
@@ -226,21 +238,6 @@ async function importRows(
     if (isSameData) await executeDurableWrite(`DROP TABLE ${quoteIdent(replaces)}`);
   }
   return table;
-}
-
-/** Warnings about values that were present in the file but do not fit the type chosen for their column. */
-async function findLostValues(query: string, columns: readonly ColumnChoice[]): Promise<string[]> {
-  const warnings: string[] = [];
-  for (const { source, type } of columns) {
-    if (!type) continue;
-    const column = quoteIdent(source);
-    const result = (await executeReadQuery(
-      `SELECT count(*)::DOUBLE AS lost FROM ${asSubquery(query)} WHERE ${column} IS NOT NULL AND TRY_CAST(${column} AS ${type}) IS NULL`
-    )) as ArrowTable;
-    const lost: number = result.getChild('lost')!.get(0);
-    if (lost > 0) warnings.push(`${lost.toLocaleString()} ${lost === 1 ? 'value' : 'values'} of "${source}" could not be read as ${type} and became NULL`);
-  }
-  return warnings;
 }
 
 function explainImportError(message: string): string {

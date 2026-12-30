@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ChartColumn, Columns3, Download, Ellipsis, Play, Trash2 } from 'lucide-react';
+import { ChartColumn, Columns3, Download, Ellipsis, Pencil, Play, Trash2 } from 'lucide-react';
 import { TriangleIcon, RefreshIcon } from './icons';
 import { Button } from '@/components/ui/Button';
 import {
@@ -28,6 +28,7 @@ export interface TableActions {
   describe: (tableName: string) => void;
   visualize: (tableName: string) => void;
   export: (tableName: string, format: ExportFormat) => void;
+  edit: (table: CatalogTable) => void;
   drop: (table: CatalogTable) => void;
 }
 
@@ -157,6 +158,7 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ catalog, onInser
                     </DropdownMenuPortal>
                   </DropdownMenuSub>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => actions.edit(table)}><Pencil /> {table.kind === 'table' ? 'Edit names and types' : 'Rename'}</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => actions.drop(table)} className="text-red-600 focus:text-red-600 dark:text-red-400">
                     <Trash2 /> Delete {table.kind}…
                   </DropdownMenuItem>

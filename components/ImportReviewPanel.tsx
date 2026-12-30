@@ -113,7 +113,7 @@ export const ImportReviewPanel: React.FC<ImportReviewPanelProps> = ({ review, wa
   useEffect(() => {
     if (!preview || included.length === 0) return;
     let isCurrent = true;
-    sampleOf(selectColumns(`FROM ${asSubquery(preview.query)} LIMIT ${SAMPLE_ROWS}`, included.map((column) => ({ ...column, name: column.source })))).then(
+    selectColumns(`FROM ${asSubquery(preview.query)} LIMIT ${SAMPLE_ROWS}`, included.map((column) => ({ ...column, name: column.source }))).then(({ query }) => sampleOf(query)).then(
       (sample) => { if (isCurrent) setConverted({ sample, columns: included }); },
       (e: unknown) => { if (isCurrent) setError(toErrorMessage(e)); }
     );
