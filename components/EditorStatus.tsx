@@ -7,19 +7,16 @@ import { cn, formatDuration } from '@/lib/utils';
 interface EditorStatusProps {
   /** `performance.now()` at the start of the running query, null while none runs */
   runningSince: number | null;
-  /** Shown instead of the usual status for a while after startup */
-  restoreMessage: string;
 }
 
 /** One line on what the database is doing, most important first. */
-export const EditorStatus: React.FC<EditorStatusProps> = ({ runningSince, restoreMessage }) => {
+export const EditorStatus: React.FC<EditorStatusProps> = ({ runningSince }) => {
   const { hasWriteAccess, initializationStage, isSaving, isTyping, loadingProgress, multiTabStatus } = useDuckDB();
 
   if (runningSince !== null) {
     return <Status tone="busy">Running <ElapsedTime since={runningSince} /></Status>;
   }
   if (initializationStage === 'loading') return <Status tone="busy">{loadingProgress?.message ?? 'Loading database engine...'}</Status>;
-  if (restoreMessage) return <Status tone="info">{restoreMessage}</Status>;
   if (!hasWriteAccess) return <Status tone="error">Changes in this tab are not saved</Status>;
   if (isSaving) return <Status tone="busy">Saving…</Status>;
   if (multiTabStatus?.isReconnecting) return <Status tone="busy">Reconnecting to database - don&apos;t close this tab</Status>;
@@ -37,7 +34,8 @@ const TONES = {
 };
 
 const Status: React.FC<{ tone: keyof typeof TONES; children: React.ReactNode }> = ({ tone, children }) => (
-  <span role="status" className={cn('flex items-center text-xs', TONES[tone])}>
+  // Wide enough for the usual messages, so that the buttons next to it do not move
+  <span role="status" className={cn('flex min-w-28 items-center text-xs', TONES[tone])}>
     {tone === 'busy' && <span className="mr-2 h-3 w-3 animate-spin rounded-full border-b-2 border-current" />}
     <span>{children}</span>
   </span>

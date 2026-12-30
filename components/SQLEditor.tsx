@@ -45,33 +45,35 @@ interface SQLEditorProps {
   onChange: (value: string) => void;
   catalog: Pick<SchemaCatalog, 'tables' | 'functions'>;
   theme: 'light' | 'dark';
-  height: number;
+  /** Editors of other query tabs stay mounted while they are hidden. */
+  isVisible: boolean;
   /** Underlines the part of the text a failed query complained about. */
   errorMarker?: ErrorMarker | null;
   onRun: (target: RunTarget) => void;
   onSave: () => void;
   onSelectionChange?: (hasSelection: boolean) => void;
-  /** Start with the cursor at the end of the text, ready for typing. */
+  /** Take the focus when it appears; a new editor starts with the cursor at the end of the text. */
   autoFocus?: boolean;
-  // When true, force the compact/mobile placeholder
-  useMobilePlaceholder?: boolean;
 }
+
+/** Narrower editors cannot show the large placeholder */
+const WIDE_PLACEHOLDER_WIDTH = 880;
 
 export const SQLEditor = React.forwardRef<SQLEditorHandle, SQLEditorProps>(({
   value,
   onChange,
   catalog,
   theme,
-  height,
+  isVisible,
   errorMarker,
   onRun,
   onSave,
   onSelectionChange,
-  autoFocus,
-  useMobilePlaceholder
+  autoFocus
 }, ref) => {
   const { tables, functions } = catalog;
-  const [isMobile, setIsMobile] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ReactCodeMirrorRef>(null);
   // Until the editor is used its cursor sits at the very start, which is not where names should go
   const hasBeenFocused = useRef(false);
@@ -144,10 +146,12 @@ export const SQLEditor = React.forwardRef<SQLEditorHandle, SQLEditorProps>(({
     callbacks.current = { onRun, onSave, onSelectionChange };
   }, [onRun, onSave, onSelectionChange]);
 
-  // A freshly mounted editor has no selection
   useEffect(() => {
-    callbacks.current.onSelectionChange?.(false);
-  }, []);
+    if (!isVisible) return;
+    const view = editorRef.current?.view;
+    callbacks.current.onSelectionChange?.(view !== undefined && !view.state.selection.main.empty);
+    if (autoFocus) view?.focus();
+  }, [isVisible, autoFocus]);
 
   const interactions = useMemo(() => {
     const command = (action: () => void) => () => {
@@ -251,23 +255,24 @@ Privacy-by-Design
 SQL Workbench.
 `;
 
-  // Detect mobile viewport to switch placeholder (used only as a fallback
-  // when `useMobilePlaceholder` prop isn't provided)
   useEffect(() => {
-    if (useMobilePlaceholder !== undefined) return; // controlled externally
-    const mq = typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)') : null;
-    const update = () => setIsMobile(!!mq && mq.matches);
-    update();
-    mq?.addEventListener('change', update);
-    return () => mq?.removeEventListener('change', update);
-  }, [useMobilePlaceholder]);
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      // A hidden editor has no width
+      if (entry.contentRect.width > 0) setIsNarrow(entry.contentRect.width < WIDE_PLACEHOLDER_WIDTH);
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   return (
-    <div className="stable-container no-layout-contain overflow-hidden rounded-md border bg-muted/20" style={{ height }}>
+    <div ref={containerRef} className="stable-container no-layout-contain h-full overflow-hidden rounded-md border bg-muted/20">
       <CodeMirror
         ref={editorRef}
         value={value}
-        height={`${height - 2}px`}
+        height="100%"
+        className="h-full"
         theme={theme === 'dark' ? oneDark : 'light'}
         extensions={extensions}
         onChange={onChange}
@@ -276,7 +281,7 @@ SQL Workbench.
           view.dispatch({ selection: { anchor: view.state.doc.length } });
           view.focus();
         }}
-        placeholder={(useMobilePlaceholder ?? isMobile) ? HB_ASCII_MOBILE : HB_ASCII}
+        placeholder={isNarrow ? HB_ASCII_MOBILE : HB_ASCII}
         basicSetup={{
           lineNumbers: true,
           foldGutter: true,

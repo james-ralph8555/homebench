@@ -12,8 +12,7 @@ import {
   type CustomTypes,
   type ImportedTable,
 } from '@/lib/dataImport';
-import { MemoryManager } from '@/lib/performanceUtils';
-import { toErrorMessage } from '@/lib/utils';
+import { formatBytes, toErrorMessage } from '@/lib/utils';
 
 export interface ImportJob {
   id: number;
@@ -108,8 +107,7 @@ export function useDataImport(onFinish: (job: ImportJob) => void): DataImport {
   const importUrl = useCallback((address: string) => {
     enqueue(address, async (reportProgress) => {
       const file = await downloadFile(address, (loaded, total) => {
-        const size = MemoryManager.formatMemorySize;
-        reportProgress(`Downloading ${size(loaded)}${total ? ` of ${size(total)}` : ''}`);
+        reportProgress(`Downloading ${formatBytes(loaded)}${total ? ` of ${formatBytes(total)}` : ''}`);
       });
       reportProgress('Creating table');
       return importFile(file, addressSource(address));

@@ -1,7 +1,8 @@
 import React, { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setPreference } from '@/lib/queryStore';
+import { useQueryTabs, type QueryTabs } from '@/hooks/useQueryTabs';
+import { db, setPreference } from '@/lib/queryStore';
 import type { SQLEditorHandle } from '../SQLEditor';
 import { TabbedSQLEditor } from '../TabbedSQLEditor';
 
@@ -12,7 +13,7 @@ Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 Element.prototype.scrollIntoView = () => {};
 
 let root: Root;
-let openQuery: (sql: string, label?: string) => void;
+let queryTabs: QueryTabs;
 const editor = createRef<SQLEditorHandle>();
 const runText = () => editor.current?.getRunText('all').text;
 const waitForText = (text: string) => vi.waitFor(async () => {
@@ -20,23 +21,22 @@ const waitForText = (text: string) => vi.waitFor(async () => {
   expect(runText()).toBe(text);
 });
 const tabNames = () => Array.from(document.querySelectorAll('[role=tab]'), (tab) => tab.textContent);
+const click = (label: string) => act(async () => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click());
 
+const ignoreSaving = () => {};
+const noTabs = new Set<string>();
 const Harness: React.FC = () => {
-  const [sql, setSql] = React.useState('');
-  const [queryToOpen, setQueryToOpen] = React.useState<{ sql: string; label?: string } | null>(null);
-  openQuery = (query, label) => setQueryToOpen({ sql: query, label });
+  queryTabs = useQueryTabs(ignoreSaving);
   return (
     <TabbedSQLEditor
       handleRef={editor}
-      value={sql}
-      onChange={setSql}
-      queryToOpen={queryToOpen}
-      onQueryOpened={() => setQueryToOpen(null)}
+      queryTabs={queryTabs}
+      runningTabIds={noTabs}
+      onTabClose={() => {}}
       catalog={{ tables: [], functions: [] }}
       theme="dark"
       onRun={() => {}}
       onSave={() => {}}
-      useMobilePlaceholder={false}
     />
   );
 };
@@ -45,7 +45,6 @@ beforeEach(async () => {
   await setPreference('editorState', {
     tabs: [{ id: '1', label: 'First', content: 'SELECT 1' }, { id: '2', label: 'Second', content: 'SELECT 2' }],
     activeTabId: '2',
-    nextTabId: 3,
   });
   const container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
@@ -58,20 +57,30 @@ afterEach(async () => {
 });
 
 describe('TabbedSQLEditor', () => {
-  // Radix mounts the panel of a new tab before it removes the previous one, whose
+  // Radix mounts the panel of a new tab before it hides the previous one, whose
   // editor must not take the handle down with it: Run would silently do nothing
-  it('runs the visible tab, whether restored, opened or added', async () => {
+  it('runs the visible tab, whether restored, opened or added, and overwrites none', async () => {
     // Opened before the saved tabs are back, which must not replace it
-    act(() => openQuery('SELECT 3', 'Early'));
+    act(() => void queryTabs.open({ sql: 'SELECT 3', label: 'Early' }));
     await waitForText('SELECT 3');
-    expect(tabNames()).toEqual(['First', 'Second', 'Early']);
-    await act(async () => openQuery('SELECT 2'));
+    await vi.waitFor(() => expect(tabNames()).toEqual(['First', 'Second', 'Early']));
+    await waitForText('SELECT 3');
+
+    await act(async () => queryTabs.open({ sql: 'SELECT 2' }));
     await waitForText('SELECT 2');
-    await act(async () => document.querySelector<HTMLElement>('[aria-label="Add new tab"]')!.click());
+    await click('Add new tab');
     await waitForText('');
-    await act(async () => openQuery('SELECT 4'));
+    await act(async () => queryTabs.open({ sql: 'SELECT 4' }));
     await waitForText('SELECT 4');
-    await act(async () => document.querySelector<HTMLElement>('[aria-label="Close Query 4"]')!.click());
+    expect(tabNames()).toEqual(['First', 'Second', 'Early', 'Query 1']);
+    await click('Close Query 1');
     await waitForText('SELECT 3');
+
+    // Everything is saved, and only under the id of this window
+    await vi.waitFor(async () => {
+      const [saved, ...others] = await db.preferences.toArray();
+      expect(others).toEqual([]);
+      expect(saved.value.tabs.map(({ content }: { content: string }) => content)).toEqual(['SELECT 1', 'SELECT 2', 'SELECT 3']);
+    });
   });
 });

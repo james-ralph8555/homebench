@@ -80,25 +80,13 @@ export async function deleteQuery(id: number): Promise<void> {
   await db.savedQueries.delete(id);
 }
 
+/** Undo `deleteQuery`. */
+export async function restoreQuery(query: SavedQuery): Promise<void> {
+  await db.savedQueries.put(query);
+}
+
 export async function getAllQueries(): Promise<SavedQuery[]> {
   return await db.savedQueries.orderBy('updatedAt').reverse().toArray();
-}
-
-export async function getQueryById(id: number): Promise<SavedQuery | undefined> {
-  return await db.savedQueries.get(id);
-}
-
-export async function searchQueries(searchTerm: string): Promise<SavedQuery[]> {
-  return await db.savedQueries
-    .filter(query => {
-      const lowerSearchTerm = searchTerm.toLowerCase();
-      return (
-        query.name.toLowerCase().includes(lowerSearchTerm) ||
-        query.sql.toLowerCase().includes(lowerSearchTerm) ||
-        (query.description ? query.description.toLowerCase().includes(lowerSearchTerm) : false)
-      );
-    })
-    .toArray();
 }
 
 // Preferences management functions
@@ -116,19 +104,6 @@ export async function setPreference(key: string, value: any): Promise<void> {
 export async function getPreference<T>(key: string, defaultValue: T): Promise<T> {
   const pref = await db.preferences.where('key').equals(key).first();
   return pref ? pref.value : defaultValue;
-}
-
-export async function removePreference(key: string): Promise<void> {
-  await db.preferences.where('key').equals(key).delete();
-}
-
-// Utility functions
-export async function exportAllData() {
-  return {
-    queries: await getAllQueries(),
-    preferences: await db.preferences.toArray(),
-    exportedAt: new Date(),
-  };
 }
 
 // Query history management functions
@@ -162,28 +137,22 @@ export async function getQueryHistory(limit: number = 50): Promise<QueryHistory[
 export async function searchQueryHistory(searchTerm: string, limit: number = 50): Promise<QueryHistory[]> {
   const lowerSearchTerm = searchTerm.toLowerCase();
   return await db.queryHistory
-    .filter(query => query.sql.toLowerCase().includes(lowerSearchTerm))
+    .orderBy('executedAt')
     .reverse()
+    .filter(query => query.sql.toLowerCase().includes(lowerSearchTerm))
     .limit(limit)
     .toArray();
 }
 
-export async function clearQueryHistory(): Promise<void> {
-  await db.queryHistory.clear();
+/** Returns the removed entries for `restoreQueryHistory`. */
+export async function clearQueryHistory(): Promise<QueryHistory[]> {
+  return db.transaction('rw', db.queryHistory, async () => {
+    const entries = await db.queryHistory.toArray();
+    await db.queryHistory.clear();
+    return entries;
+  });
 }
 
-export async function removeQueryFromHistory(id: number): Promise<void> {
-  await db.queryHistory.delete(id);
-}
-
-export async function importData(data: { queries?: SavedQuery[], preferences?: UserPreference[] }) {
-  if (data.queries) {
-    await db.savedQueries.clear();
-    await db.savedQueries.bulkAdd(data.queries.map(q => ({ ...q, id: undefined })));
-  }
-  
-  if (data.preferences) {
-    await db.preferences.clear();
-    await db.preferences.bulkAdd(data.preferences.map(p => ({ ...p, id: undefined })));
-  }
+export async function restoreQueryHistory(entries: readonly QueryHistory[]): Promise<void> {
+  await db.queryHistory.bulkPut(entries);
 }

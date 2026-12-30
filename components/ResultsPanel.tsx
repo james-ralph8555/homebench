@@ -55,8 +55,16 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isSt
   const result = index >= 0 ? results[index] : undefined;
   const sql = index >= 0 ? statements[index].text : '';
 
+  if (status === 'dropped') {
+    return (
+      <p className="flex flex-1 items-center justify-center rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
+        These results were removed to make room for newer ones. Run the query again to see them.
+      </p>
+    );
+  }
+
   return (
-    <div className={cn('space-y-2 transition-opacity', isStale && 'opacity-50')}>
+    <div className={cn('flex min-h-0 flex-1 flex-col gap-2 transition-opacity', isStale && 'opacity-50')}>
       {statements.length > 1 && (
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Statements">
           {statements.map((statement, i) => {
@@ -133,7 +141,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isSt
             </div>
           </div>
           {statementKeyword(sql) === 'EXPLAIN' ? (
-            <pre className="overflow-auto rounded-md border p-3 font-mono text-xs leading-relaxed">
+            <pre className="min-h-0 flex-1 overflow-auto rounded-md border p-3 font-mono text-xs leading-relaxed">
               {toTextRows(result.table).map((row) => row.explain_value).join('\n')}
             </pre>
           ) : (

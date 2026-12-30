@@ -1,75 +1,60 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
+  addQueryToHistory,
+  clearQueryHistory,
   db,
-  saveQuery,
-  updateQuery,
   deleteQuery,
   getAllQueries,
-  getQueryById,
-  searchQueries,
-  setPreference,
   getPreference,
-  removePreference,
-  exportAllData,
-  importData,
+  getQueryHistory,
+  restoreQuery,
+  restoreQueryHistory,
+  saveQuery,
+  searchQueryHistory,
+  setPreference,
+  updateQuery,
 } from '../queryStore';
 
 describe('queryStore (Dexie + IndexedDB)', () => {
   beforeEach(async () => {
     await db.savedQueries.clear();
     await db.preferences.clear();
+    await db.queryHistory.clear();
   });
 
-  it('saves, updates, queries and deletes saved queries', async () => {
-    const id = await saveQuery({ name: 'Test', sql: 'SELECT 1', description: 'Demo', tags: ['demo'] });
-    let q = await getQueryById(id);
-    expect(q?.name).toBe('Test');
-
-    // Advance system time to ensure updatedAt changes
-    vi.setSystemTime(new Date(Date.now() + 1000));
-    await updateQuery(id, { name: 'Updated' });
-    q = await getQueryById(id);
-    expect(q?.name).toBe('Updated');
-
-    const all = await getAllQueries();
-    expect(all.length).toBe(1);
-
-    const found = await searchQueries('updated');
-    expect(found.length).toBe(1);
+  it('updates a saved query in place and brings a deleted one back unchanged', async () => {
+    const id = await saveQuery({ name: 'Test', sql: 'SELECT 1', description: 'Demo' });
+    await updateQuery(id, { sql: 'SELECT 2' });
+    const [query, ...others] = await getAllQueries();
+    expect(others).toEqual([]);
+    expect(query).toMatchObject({ id, name: 'Test', sql: 'SELECT 2', description: 'Demo' });
 
     await deleteQuery(id);
-    const empty = await getAllQueries();
-    expect(empty.length).toBe(0);
+    expect(await getAllQueries()).toEqual([]);
+    await restoreQuery(query);
+    expect(await getAllQueries()).toEqual([query]);
   });
 
-  it('stores and retrieves preferences with defaults', async () => {
-    const defaultTheme = await getPreference('theme', 'light');
-    expect(defaultTheme).toBe('light');
-
+  it('replaces a preference instead of adding a second one', async () => {
+    expect(await getPreference('theme', 'light')).toBe('light');
     await setPreference('theme', 'dark');
-    const theme = await getPreference('theme', 'light');
-    expect(theme).toBe('dark');
-
-    await removePreference('theme');
-    const after = await getPreference('theme', 'light');
-    expect(after).toBe('light');
+    await setPreference('theme', 'blue');
+    expect(await getPreference('theme', 'light')).toBe('blue');
+    expect(await db.preferences.count()).toBe(1);
   });
 
-  it('exports and imports all data', async () => {
-    await saveQuery({ name: 'Q', sql: 'SELECT 1' });
-    await setPreference('p', 123);
+  it('finds the newest history entries first and can undo clearing them', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2025-01-01T10:00:00Z') });
+    await addQueryToHistory('SELECT a');
+    vi.setSystemTime(new Date('2025-01-01T11:00:00Z'));
+    await addQueryToHistory('SELECT b');
+    vi.useRealTimers();
 
-    const dump = await exportAllData();
-    expect(dump.queries.length).toBe(1);
-    expect(dump.preferences.length).toBe(1);
-
-    // Import the exported dataset (roundtrip)
-    await importData({ queries: dump.queries as any, preferences: dump.preferences as any });
-
-    const all = await getAllQueries();
-    expect(all.length).toBe(1);
-    expect(all.map((q) => q.name)).toContain('Q');
-    const p = await getPreference('p', null as any);
-    expect(p).toBe(123);
+    const sql = (entries: { sql: string }[]) => entries.map((entry) => entry.sql);
+    expect(sql(await searchQueryHistory('select', 1))).toEqual(['SELECT b']);
+    const removed = await clearQueryHistory();
+    expect(await getQueryHistory()).toEqual([]);
+    await restoreQueryHistory(removed);
+    expect(sql(await getQueryHistory())).toEqual(['SELECT b', 'SELECT a']);
   });
 });

@@ -12,20 +12,21 @@ import { toErrorMessage } from '@/lib/utils';
 interface SaveQueryDialogProps {
   /** SQL to save */
   sql: string;
+  suggestedName: string;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (id: number, name: string) => void;
 }
 
-export const SaveQueryDialog: React.FC<SaveQueryDialogProps> = ({ sql, onClose, onSaved }) => {
-  const [name, setName] = useState('');
+export const SaveQueryDialog: React.FC<SaveQueryDialogProps> = ({ sql, suggestedName, onClose, onSaved }) => {
+  const [name, setName] = useState(suggestedName);
   const [description, setDescription] = useState('');
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     try {
-      await saveQuery({ name: name.trim(), description: description.trim() || undefined, sql: sql.trim() });
+      const id = await saveQuery({ name: name.trim(), description: description.trim() || undefined, sql: sql.trim() });
       toast({ variant: 'success', title: `Saved “${name.trim()}”` });
-      onSaved();
+      onSaved(id, name.trim());
       onClose();
     } catch (error) {
       toast({ variant: 'error', title: 'Could not save the query', description: toErrorMessage(error) });
@@ -41,7 +42,14 @@ export const SaveQueryDialog: React.FC<SaveQueryDialogProps> = ({ sql, onClose, 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor="save-query-name">Name</Label>
-            <Input id="save-query-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Monthly revenue by region" autoFocus />
+            <Input
+              id="save-query-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              placeholder="Monthly revenue by region"
+              autoFocus
+            />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="save-query-description">Description (optional)</Label>

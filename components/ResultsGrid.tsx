@@ -7,7 +7,6 @@ import type { Table as ArrowTable, Vector } from 'apache-arrow';
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-quartz.css';
 import { cellValue, formatCell, isNumericType } from '@/lib/arrowValues';
-import { ResultOptimizer } from '@/lib/performanceUtils';
 import { cn } from '@/lib/utils';
 
 interface ResultsGridProps {
@@ -69,6 +68,8 @@ function minWidthFor(name: string, column: Vector): number {
 }
 
 /**
+ * Fills the flex column it is in, or takes the height of its rows if there are few.
+ *
  * Shows one result for its whole lifetime: give it a new `key` for another one.
  * AG Grid swaps columns before rows, so a reused grid would read the new
  * columns at the old rows, and carry filters over to unrelated columns.
@@ -97,7 +98,6 @@ export const ResultsGrid: React.FC<ResultsGridProps> = ({ data, theme = 'dark' }
 
   const rowData = useMemo<GridRow[]>(() => Array.from({ length: data.numRows }, (_, index) => ({ index })), [data]);
 
-  const pageSize = ResultOptimizer.getOptimalPageSize(data.numRows, columnDefs.length);
   const fitsContent = data.numRows <= MAX_AUTO_HEIGHT_ROWS;
 
   return (
@@ -105,18 +105,16 @@ export const ResultsGrid: React.FC<ResultsGridProps> = ({ data, theme = 'dark' }
       className={cn(
         theme === 'dark' ? 'ag-theme-quartz-dark' : 'ag-theme-quartz',
         // By default a grid with a few rows is padded to 150px
-        data.numRows > 0 && '[&_.ag-center-cols-container]:!min-h-0 [&_.ag-center-cols-viewport]:!min-h-0'
+        data.numRows > 0 && '[&_.ag-center-cols-container]:!min-h-0 [&_.ag-center-cols-viewport]:!min-h-0',
+        !fitsContent && 'h-[500px] lg:h-auto lg:min-h-0 lg:flex-1'
       )}
-      style={{ ...GRID_VARIABLES, height: fitsContent ? undefined : 500 }}
+      style={GRID_VARIABLES}
     >
       <AgGridReact<GridRow>
         columnDefs={columnDefs}
         rowData={rowData}
         defaultColDef={DEFAULT_COLUMN}
         domLayout={fitsContent ? 'autoHeight' : 'normal'}
-        pagination={data.numRows > pageSize}
-        paginationPageSize={pageSize}
-        paginationPageSizeSelector={[25, 50, 100, 500]}
         animateRows={false}
         enableCellTextSelection
         suppressCellFocus

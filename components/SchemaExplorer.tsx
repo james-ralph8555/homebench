@@ -1,36 +1,33 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ChartColumn, Ellipsis, Play, Search, Sigma, Trash2 } from 'lucide-react';
+import { ChartColumn, Ellipsis, Play, Sigma, Trash2 } from 'lucide-react';
 import { TriangleIcon, RefreshIcon } from './icons';
 import { Button } from '@/components/ui/Button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/DropdownMenu';
-import { Input } from '@/components/ui/Input';
 import { useDuckDB } from '@/contexts/DuckDBContext';
 import type { SchemaCatalog } from '@/hooks/useSchemaCatalog';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { cn, formatRowCount } from '@/lib/utils';
+import { SearchInput } from './SearchInput';
+
+/** What can be done with a table or view */
+export interface TableActions {
+  query: (tableName: string) => void;
+  summarize: (tableName: string) => void;
+  visualize: (tableName: string) => void;
+  drop: (table: CatalogTable) => void;
+}
 
 interface SchemaExplorerProps {
   catalog: SchemaCatalog;
   /** Put a table or column name into the editor */
   onInsertName: (name: string, kind: 'table' | 'column') => void;
-  onQuery: (tableName: string) => void;
-  onSummarize: (tableName: string) => void;
-  onVisualize: (tableName: string) => void;
-  onDrop: (table: CatalogTable) => void;
+  actions: TableActions;
   onImportData: () => void;
 }
 
-export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({
-  catalog,
-  onInsertName,
-  onQuery,
-  onSummarize,
-  onVisualize,
-  onDrop,
-  onImportData
-}) => {
+export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ catalog, onInsertName, actions, onImportData }) => {
   const { initializationStage, multiTabStatus } = useDuckDB();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState('');
@@ -95,27 +92,18 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({
   });
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <div className="flex items-center gap-1">
-        <div className="relative flex-1">
-          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder="Find tables and columns"
-            aria-label="Find tables and columns"
-            className="h-8 pl-8 text-xs md:text-xs"
-          />
-        </div>
-        <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => void catalog.refresh()} title="Refresh schema" aria-label="Refresh schema">
+        <SearchInput value={filter} onChange={setFilter} label="Find tables and columns" className="flex-1" />
+        <Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground" onClick={() => void catalog.refresh()} title="Refresh schema" aria-label="Refresh schema">
           <RefreshIcon size={14} className={cn(catalog.isLoading && 'animate-spin')} />
         </Button>
       </div>
 
-      <ul className="max-h-[45vh] space-y-1 overflow-y-auto">
+      <ul className="max-h-[45vh] overflow-y-auto lg:max-h-[60vh]">
         {matches.map(({ table, columns, isExpanded }) => (
-          <li key={table.name} className="rounded-md border">
-            <div className="flex items-center gap-1 rounded-md bg-muted/50 py-0.5 pl-1.5 pr-0.5">
+          <li key={table.name}>
+            <div className="flex items-center gap-1 rounded-md pl-1 pr-0.5 hover:bg-accent/60">
               <button
                 type="button"
                 onClick={() => toggle(table.name)}
@@ -143,11 +131,11 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="[&_svg]:mr-2 [&_svg]:h-4 [&_svg]:w-4">
-                  <DropdownMenuItem onSelect={() => onQuery(table.name)}><Play /> Query first 100 rows</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => onSummarize(table.name)}><Sigma /> Column statistics</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => onVisualize(table.name)}><ChartColumn /> Chart</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => actions.query(table.name)}><Play /> Query first 100 rows</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => actions.summarize(table.name)}><Sigma /> Column statistics</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => actions.visualize(table.name)}><ChartColumn /> Chart</DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => onDrop(table)} className="text-red-600 focus:text-red-600 dark:text-red-400">
+                  <DropdownMenuItem onSelect={() => actions.drop(table)} className="text-red-600 focus:text-red-600 dark:text-red-400">
                     <Trash2 /> Delete {table.kind}…
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -155,14 +143,14 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({
             </div>
 
             {isExpanded && (
-              <ul className="py-1">
+              <ul className="mb-1 ml-3 border-l pl-1">
                 {columns.map((column) => (
                   <li key={column.name}>
                     <button
                       type="button"
                       onClick={() => onInsertName(column.name, 'column')}
                       title={`${column.type}\nClick to insert ${column.name} into the editor`}
-                      className="flex w-full items-center justify-between gap-3 px-3 py-1 text-left text-xs hover:bg-accent"
+                      className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-xs hover:bg-accent/60"
                     >
                       <span className="truncate font-mono">{column.name}</span>
                       <span className="max-w-[45%] shrink-0 truncate text-muted-foreground">{column.type}</span>
