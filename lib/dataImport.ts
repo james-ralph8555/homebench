@@ -252,7 +252,7 @@ async function importRows(
 
 function explainImportError(message: string): string {
   if (message.includes('TransactionContext') || message.includes('File is not opened in write mode')) {
-    return `The database stopped accepting writes, which can happen after an interrupted import. Reload the page and try again; if it persists, use Settings → Wipe OPFS Data.\n\n${message}`;
+    return `The database stopped accepting writes, which can happen after an interrupted import. Reload the page and try again; if it persists, download a backup in the settings and delete everything there.\n\n${message}`;
   }
   if (message.includes('maximum_object_size')) {
     return `A JSON object in this file is larger than 100 MB. Converting the file to Parquet or newline-delimited JSON avoids the limit.\n\n${message}`;

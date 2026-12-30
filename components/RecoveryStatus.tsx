@@ -143,7 +143,7 @@ export const RecoveryStatus: React.FC = () => {
           <span className="text-xl" aria-hidden="true">{icon}</span>
           <div className="flex-1">
             <h3 className="font-semibold text-sm">
-              {isDegraded && 'Running in Degraded Mode'}
+              {isDegraded && 'Your saved data could not be opened'}
               {!isDegraded && stateInfo.state === 'detected' && 'Database Issue Detected'}
               {!isDegraded && stateInfo.state === 'recoverable' && 'Recovery Available'}
               {!isDegraded && stateInfo.state === 'unrecoverable' && 'Database Corruption Detected'}
@@ -153,7 +153,7 @@ export const RecoveryStatus: React.FC = () => {
             </h3>
             <p className="text-sm mt-1 opacity-90">
               {isDegraded
-                ? 'Database is running in-memory. Data will not persist after page refresh. OPFS recovery options available below.'
+                ? 'It has not been changed. Until it is open again, this window works with an empty, temporary database and keeps nothing. Close other HomeBench windows, then choose “Reopen Saved Data”.'
                 : stateInfo.message}
             </p>
 

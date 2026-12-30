@@ -88,25 +88,28 @@ export interface StateTransition {
 // RECOVERY STATE MACHINE
 // =============================================================================
 
+const REOPEN: RecoveryAction = {
+  id: 'attempt_opfs_recovery',
+  label: 'Reopen Saved Data',
+  description: 'Reload the page and open the saved database again. Tables made in this temporary session are lost',
+  destructive: false,
+  priority: 1,
+};
+
 const RECOVERY_ACTIONS: Record<RecoveryState, RecoveryAction[]> = {
   healthy: [],
   detected: [
+    REOPEN,
     {
       id: 'diagnose',
-      label: 'Run Diagnostics',
-      description: 'Analyze the database state to determine recovery options',
+      label: 'Find Out Why',
+      description: 'Check the saved database and what can be done',
       destructive: false,
-      priority: 1,
+      priority: 2,
     },
   ],
   recoverable: [
-    {
-      id: 'attempt_opfs_recovery',
-      label: 'Reopen Saved Data',
-      description: 'Reload the page and open the saved database again. Tables made in this temporary session are lost',
-      destructive: false,
-      priority: 1,
-    },
+    REOPEN,
     {
       id: 'retry_checkpoint',
       label: 'Retry Checkpoint',
@@ -130,13 +133,7 @@ const RECOVERY_ACTIONS: Record<RecoveryState, RecoveryAction[]> = {
     },
   ],
   unrecoverable: [
-    {
-      id: 'attempt_opfs_recovery',
-      label: 'Reopen Saved Data',
-      description: 'Reload the page and open the saved database again. Tables made in this temporary session are lost',
-      destructive: false,
-      priority: 1,
-    },
+    REOPEN,
     {
       id: 'export_backup',
       label: 'Export Backup',
