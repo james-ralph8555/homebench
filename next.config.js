@@ -15,11 +15,8 @@ const nextConfig = {
   compress: true,
   poweredByHeader: false,
   generateEtags: false,
-  // Note: Headers for caching optimization must be configured at the CDN level
-  // (CloudFlare/CloudFront) since this is a static export build.
-  // Recommended headers for WASM files:
-  // - Cache-Control: public, max-age=31536000, immutable
-  // - Vary: Accept-Encoding
+  // Headers have to be set by the host, since this is a static export. See infra/ for
+  // the DuckDB files, which need compression and `Cache-Control: immutable`.
   experimental: {
     // Enable package import optimizations for better tree-shaking
     optimizePackageImports: ['@uiw/react-codemirror', 'ag-grid-community', 'apache-arrow'],
@@ -32,8 +29,6 @@ const nextConfig = {
       test: /\.wasm$/,
       type: 'webassembly/async',
     });
-
-    // Remove bundle-time compression; rely on CDN edge compression to avoid double compression
 
     // Ignore Node.js specific modules
     config.resolve.fallback = {

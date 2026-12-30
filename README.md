@@ -143,7 +143,7 @@ Notes:
 - The domain (`homebench.james-ralph.com`) and the shared `*.james-ralph.com` ACM certificate ARN live in `infra/cdk.json` context. The certificate is owned by the portfolio repo's `NextjsPortfoliositeCertificateStack`.
 - The stack refuses to synthesize without `domainName` and `certificateArn`, so a deploy cannot silently strip the custom domain.
 - Override artifact path with `-c distPath=/absolute/path/to/out` if needed.
-- `/duckdb/*/*.wasm` and `/duckdb/*/*.js` are deployed with immutable caching (`max-age=31536000`) and `Vary: Accept-Encoding` to preserve the old Amplify header behavior.
+- `/duckdb/*/*.wasm` and `/duckdb/*/*.js` are uploaded compressed with Brotli and cached for a year. CloudFront does not compress files above 10 MB itself, and browsers may not cache the 33 MB engine uncompressed. Compressing takes one or two minutes the first time and is skipped until the DuckDB version changes.
 
 ## Technical Documentation
 

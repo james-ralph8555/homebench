@@ -1,5 +1,7 @@
 import {
+  AssetHashType,
   CfnOutput,
+  DockerImage,
   Duration,
   RemovalPolicy,
   Size,
@@ -29,7 +31,8 @@ import {
   BucketEncryption,
   HttpMethods,
 } from 'aws-cdk-lib/aws-s3'
-import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment'
+import { BucketDeployment, CacheControl, ISource, Source } from 'aws-cdk-lib/aws-s3-deployment'
+import { execFileSync } from 'child_process'
 import { existsSync } from 'fs'
 import path from 'path'
 import { Construct } from 'constructs'
@@ -37,6 +40,27 @@ import { Construct } from 'constructs'
 export interface HomebenchSiteStackProps extends StackProps {
   domainName?: string
   certificateArn?: string
+}
+
+/**
+ * The files of a directory, compressed with Brotli but under their own names.
+ * That takes one or two minutes; CDK keeps the result in cdk.out until the files change.
+ */
+function compressedSource(directory: string): ISource {
+  return Source.asset(directory, {
+    assetHashType: AssetHashType.SOURCE,
+    bundling: {
+      // Required by CDK, but never pulled: the local step does the work
+      image: DockerImage.fromRegistry('node'),
+      local: {
+        tryBundle(outputDir) {
+          const script = path.resolve(process.cwd(), 'scripts/compress.js')
+          execFileSync(process.execPath, [script, directory, outputDir], { stdio: 'inherit' })
+          return true
+        },
+      },
+    },
+  })
 }
 
 export class HomebenchSiteStack extends Stack {
@@ -181,7 +205,9 @@ export class HomebenchSiteStack extends Stack {
 
     if (hasDist) {
       const siteDeployment = new BucketDeployment(this, 'DeployWithInvalidation', {
-        sources: [Source.asset(distPath)],
+        // The DuckDB files have a deployment of their own below, and pruning must not remove them
+        sources: [Source.asset(distPath, { exclude: ['duckdb'] })],
+        exclude: ['duckdb/*'],
         destinationBucket: siteBucket,
         distribution,
         distributionPaths: ['/*'],
@@ -194,7 +220,10 @@ export class HomebenchSiteStack extends Stack {
       const duckdbDistPath = path.join(distPath, 'duckdb')
       if (existsSync(duckdbDistPath)) {
         const duckdbDeployment = new BucketDeployment(this, 'DeployDuckdbAssets', {
-          sources: [Source.asset(duckdbDistPath)],
+          // CloudFront compresses files of up to 10 MB, and the engine has more than 30.
+          // At that size, browsers may not even cache it.
+          sources: [compressedSource(duckdbDistPath)],
+          contentEncoding: 'br',
           destinationBucket: siteBucket,
           destinationKeyPrefix: 'duckdb',
           distribution,

@@ -33,11 +33,9 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <head>
-        {/* Preload critical WASM assets for faster loading */}
+        {/* Starts the engine's download before any script runs. Its worker then reads it from the browser's cache. */}
         <link rel="preload" href={PRELOAD_ASSETS.WASM} as="fetch" type="application/wasm" crossOrigin="anonymous" />
         <link rel="preload" href={PRELOAD_ASSETS.WORKER} as="script" crossOrigin="anonymous" />
-        
-        {/* Note: rely on CDN edge compression; no prefetch of .br/.gz variants */}
       </head>
       <body className={`${inter.variable} ${jetbrainsMono.variable} font-sans pb-10`}>
         <DuckDBProvider>
