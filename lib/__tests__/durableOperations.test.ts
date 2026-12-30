@@ -1,102 +1,86 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { tableFromArrays, type Table } from 'apache-arrow';
+import type { ScriptOptions } from '../scriptRunner';
 
-// Mock DuckDBManager used by durableOperations
-vi.mock('../duckdbManager', () => {
-  const makeConn = () => ({
-    queries: [] as any[],
-    preparedArgs: [] as any[],
-    query: vi.fn(async function(this: any, sql: string) {
-      this.queries.push(sql);
-      // Handle the transactional query format from durableOperations
-      if (sql.includes('USER_SQL_THROWS')) throw new Error('boom');
-      // simulate returning numRows for write
-      return { numRows: 3 } as any;
+/** Every statement the fake database ran, in order */
+const executed: string[] = [];
+
+const countOf = (rows: number) => tableFromArrays({ Count: [BigInt(rows)] });
+
+function fakeQuery(sql: string): Table {
+  executed.push(sql);
+  if (sql.includes('USER_SQL_THROWS')) throw new Error('boom');
+  return countOf(3);
+}
+
+const db = {
+  connect: async () => ({ query: async (sql: string) => fakeQuery(sql), close: async () => {} }),
+};
+
+vi.mock('../duckdbManager', () => ({
+  DuckDBManager: {
+    getInstance: () => ({
+      getDatabase: async () => db,
+      getDatabaseState: async () => ({ db, isOpfsSupported: true }),
+      executeQuery: async (sql: string) => fakeQuery(sql),
+      executeScript: async (statements: readonly string[], { onResult }: ScriptOptions) => {
+        for (const sql of statements) onResult({ table: fakeQuery(sql), duration: 1, truncated: false });
+      },
     }),
-    prepare: vi.fn(async function(this: any, _sql: string) {
-      return {
-        query: vi.fn(async (..._args: any[]) => ({ numRows: 2 })),
-        close: vi.fn(async () => {}),
-      };
-    }),
-    close: vi.fn(async () => {}),
-  });
+  },
+}));
 
-  const db = {
-    _conn: makeConn(),
-    connect: vi.fn(async function(this: any) { return this._conn; }),
-    flushFiles: vi.fn(async () => {}),
-  } as any;
+import { executeDurableWrite, executeReadQuery, executeScript, registerWriteCallbacks } from '../durableOperations';
 
-  // Mock DuckDBManager class
-  const mockManager = {
-    executeQuery: vi.fn(async (sql: string, _args?: any[], _mode?: string) => {
-      const conn = db._conn;
-      return conn.query(sql);
-    }),
-    getDatabaseState: vi.fn(async () => ({ db, isOpfsSupported: true }))
-  };
+const signal = new AbortController().signal;
 
-  return {
-    DuckDBManager: {
-      getInstance: () => mockManager
-    },
-    getDuckDB: async () => db,
-    __db: db,
-    __manager: mockManager,
-  };
+beforeEach(() => {
+  executed.length = 0;
 });
 
-import { executeDurableWrite, executeReadQuery } from '../durableOperations';
-import * as duckdbModule from '../duckdbManager';
-
-describe('durableOperations', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    // reset recorded queries between tests
-    const db = (duckdbModule as any).__db;
-    if (db && db._conn) db._conn.queries = [];
-  });
-  afterEach(() => {
-    vi.useRealTimers();
+describe('executeDurableWrite', () => {
+  it('checkpoints after the write and reports the changed rows', async () => {
+    const result = await executeDurableWrite('INSERT INTO t VALUES (1)');
+    expect(result).toMatchObject({ success: true, rowsAffected: 3 });
+    expect(executed.slice(-2)).toEqual(['INSERT INTO t VALUES (1)', 'CHECKPOINT']);
   });
 
-  it('executes durable write with checkpoint and flush', async () => {
-    const res = await executeDurableWrite('INSERT INTO t VALUES (1)');
-    expect(res.success).toBe(true);
-    expect(res.rowsAffected).toBe(3);
-    // Check that the manager was called with the transactional query
-    const manager = (duckdbModule as any).__manager;
-    expect(manager.executeQuery).toHaveBeenCalledWith(
-      expect.stringContaining('BEGIN TRANSACTION'),
-      [],
-      'rw'
-    );
-    expect(manager.executeQuery).toHaveBeenCalledWith(
-      expect.stringContaining('CHECKPOINT'),
-      [],
-      'rw'
-    );
+  it('returns the error of a failed write', async () => {
+    expect(await executeDurableWrite('USER_SQL_THROWS')).toMatchObject({ success: false, error: 'boom' });
+    expect(executed).not.toContain('CHECKPOINT');
   });
 
-  it('rolls back and returns error on failure', async () => {
-    const res = await executeDurableWrite('USER_SQL_THROWS');
-    expect(res.success).toBe(false);
-    expect(typeof res.error).toBe('string');
+  it('does not checkpoint while another write is running', async () => {
+    await Promise.all([executeDurableWrite('INSERT INTO a VALUES (1)'), executeDurableWrite('INSERT INTO b VALUES (1)')]);
+    const writes = executed.filter((sql) => sql.startsWith('INSERT') || sql === 'CHECKPOINT');
+    expect(writes).toEqual(['INSERT INTO a VALUES (1)', 'CHECKPOINT', 'INSERT INTO b VALUES (1)', 'CHECKPOINT']);
+  });
+});
+
+describe('executeReadQuery', () => {
+  it('runs only the query itself', async () => {
+    await executeReadQuery('SELECT 1');
+    expect(executed).toEqual(['SELECT 1']);
+  });
+});
+
+describe('executeScript', () => {
+  it('runs reads without touching the database file or the saving indicator', async () => {
+    const onSavingChange = vi.fn();
+    registerWriteCallbacks({ onSavingChange });
+    await executeScript(['SELECT 1', 'SELECT 2'], { signal, onResult: () => {} });
+    expect(executed).toEqual(['SELECT 1', 'SELECT 2']);
+    expect(onSavingChange).not.toHaveBeenCalled();
   });
 
-  it('executes read query (no checkpoint)', async () => {
-    const manager = (duckdbModule as any).__manager;
-    manager.executeQuery.mockClear();
-    
-    const rows = await executeReadQuery('SELECT 1');
-    expect(rows).toBeTruthy();
-    
-    // Check that read query was executed without transactional wrapper
-    expect(manager.executeQuery).toHaveBeenCalledWith('SELECT 1', [], 'ro');
-    expect(manager.executeQuery).not.toHaveBeenCalledWith(
-      expect.stringContaining('CHECKPOINT'),
-      expect.anything(),
-      expect.anything()
-    );
+  it('saves what finished before a statement failed', async () => {
+    const onSavingChange = vi.fn();
+    registerWriteCallbacks({ onSavingChange });
+    const onResult = vi.fn();
+    const script = ['CREATE TABLE t (a INT)', 'USER_SQL_THROWS', 'SELECT 1'];
+    await expect(executeScript(script, { signal, onResult })).rejects.toThrow('boom');
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(executed.slice(-3)).toEqual(['CREATE TABLE t (a INT)', 'USER_SQL_THROWS', 'CHECKPOINT']);
+    expect(onSavingChange.mock.calls).toEqual([[true], [false]]);
   });
 });

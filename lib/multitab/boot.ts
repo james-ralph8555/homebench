@@ -18,7 +18,7 @@ import {
   SqlResponse,
 } from './types';
 import { logger } from '@/lib/logger';
-import { failInflightQueries, initializeClient } from './client';
+import { disconnectClient, failInflightQueries, initializeClient } from './client';
 import { handleBroadcastQuery } from './leader';
 
 /**
@@ -254,6 +254,7 @@ async function startLeader(): Promise<void> {
   // Queries sent to the previous leader will never be answered.
   channel.postMessage({ type: 'leader_changed' } satisfies ControlMessage);
   failInflightClientQueries();
+  disconnectClient();
 
   await leaderReady;
   logger.info('Multi-tab system initialized as LEADER');

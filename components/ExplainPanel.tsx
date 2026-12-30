@@ -3,43 +3,49 @@
 import React from 'react';
 import { Button } from '@/components/ui/Button';
 import { getExplain } from '@/lib/explain';
+import { isReadStatement } from '@/lib/sqlText';
 
 interface ExplainPanelProps {
   sql: string;
   analyze?: boolean;
   theme?: 'light' | 'dark';
+  /** Called after analyzing a statement that can change tables, which includes running it. */
+  onDataChange?: () => void;
   onClose?: () => void;
 }
 
-export const ExplainPanel: React.FC<ExplainPanelProps> = ({ sql, analyze = false, onClose }) => {
+export const ExplainPanel: React.FC<ExplainPanelProps> = ({ sql, analyze = false, onDataChange, onClose }) => {
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [planText, setPlanText] = React.useState('');
 
   React.useEffect(() => {
-    let mounted = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     const run = async () => {
       setLoading(true);
       setError(null);
       try {
-        const { text } = await getExplain(sql, analyze);
-        if (!mounted) return;
+        const { text } = await getExplain(sql, analyze, signal);
+        if (analyze && !isReadStatement(sql)) onDataChange?.();
+        if (signal.aborted) return;
         setPlanText(text);
       } catch (e: any) {
-        if (!mounted) return;
+        if (signal.aborted) return;
         setError(e?.message || 'Failed to get EXPLAIN output');
       } finally {
-        if (mounted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
     run();
-    return () => { mounted = false; };
-  }, [sql, analyze]);
+    // Closing the panel stops a statement that is still being analyzed
+    return () => controller.abort();
+  }, [sql, analyze, onDataChange]);
 
   return (
-    <div className="mt-4">
+    <div>
       <div className="flex items-center justify-between mb-2">
-        <h4 className="text-md font-semibold">{analyze ? 'EXPLAIN ANALYZE' : 'EXPLAIN'} Plan</h4>
+        <h4 className="text-sm font-semibold">{analyze ? 'EXPLAIN ANALYZE' : 'EXPLAIN'} Plan</h4>
         <div className="flex items-center gap-2">
           {onClose && (
             <Button variant="ghost" onClick={onClose}>Hide</Button>

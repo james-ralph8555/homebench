@@ -9,14 +9,13 @@ import { isOpfsSupported } from '@/lib/duckdbManager';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { logger } from '@/lib/logger';
+import { getAllQueries } from '@/lib/queryStore';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   theme: 'light' | 'dark';
   onThemeToggle: () => void;
-  showMemoryBar: boolean;
-  onMemoryBarToggle: () => void;
   useWebGL: boolean;
   onWebGLToggle: () => void;
   chartRowLimit: number;
@@ -41,8 +40,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   theme,
   onThemeToggle,
-  showMemoryBar,
-  onMemoryBarToggle,
   useWebGL,
   onWebGLToggle,
   chartRowLimit,
@@ -54,7 +51,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     fileSize: null,
     fileExists: false,
   });
-  const [savedQueries, setSavedQueries] = useState<string[]>([]);
+  const [savedQueryCount, setSavedQueryCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [opfsFiles, setOpfsFiles] = useState<OPFSFile[]>([]);
   const [showOpfsBrowser, setShowOpfsBrowser] = useState(false);
@@ -120,18 +117,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [loadOPFSFiles]);
 
-  const loadSavedQueries = useCallback(() => {
-    try {
-      const keys = Object.keys(localStorage).filter(key => 
-        key.startsWith('homebench_query_') || key.startsWith('saved_query_')
-      );
-      setSavedQueries(keys);
-    } catch (error) {
-      logger.warn('Could not load saved queries:', error);
-      setSavedQueries([]);
-    }
-  }, []);
-
   const formatBytes = (bytes: number): string => {
     if (bytes === 0) return '0 Bytes';
     const k = 1024;
@@ -151,9 +136,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       loadOPFSInfo();
-      loadSavedQueries();
+      getAllQueries().then(
+        ({ length }) => setSavedQueryCount(length),
+        (error) => logger.warn('Could not load saved queries:', error)
+      );
     }
-  }, [isOpen, loadOPFSInfo, loadSavedQueries]);
+  }, [isOpen, loadOPFSInfo]);
 
   const handleWipeOpfs = async () => {
     // Check if this is a client tab - only leader can wipe OPFS data
@@ -216,7 +204,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         logger.warn('Failed to wipe OPFS:', error);
       }
       
-      // 2. Clear all localStorage (saved queries, preferences)
+      // 2. Clear all localStorage (settings)
       try {
         localStorage.clear();
         logger.info('LocalStorage cleared');
@@ -232,7 +220,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         logger.warn('Failed to clear sessionStorage:', error);
       }
       
-      // 4. Clear IndexedDB (if any)
+      // 4. Clear IndexedDB (saved queries, history, editor tabs)
       try {
         const databases = await indexedDB.databases();
         await Promise.all(
@@ -289,16 +277,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Memory Bar Settings */}
+          {/* Performance Settings */}
           <div className="space-y-3">
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Performance</h3>
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-gray-700 dark:text-gray-300">Memory Bar</span>
-                <Button onClick={onMemoryBarToggle} variant={showMemoryBar ? 'default' : 'secondary'}>
-                  {showMemoryBar ? 'On' : 'Off'}
-                </Button>
-              </div>
               <div className="flex items-center justify-between">
                 <span className="text-gray-700 dark:text-gray-300">Use WebGL for Charts</span>
                 <Button onClick={onWebGLToggle} variant={useWebGL ? 'default' : 'secondary'}>
@@ -309,8 +291,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span className="text-gray-700 dark:text-gray-300">Chart Row Limit</span>
                 <input
                   type="number"
-                  value={chartRowLimit}
-                  onChange={(e) => onChartRowLimitChange(parseInt(e.target.value, 10))}
+                  min={1}
+                  defaultValue={chartRowLimit}
+                  onChange={(e) => {
+                    const limit = parseInt(e.target.value, 10);
+                    // Keep the last valid limit while the field is empty
+                    if (limit > 0) onChartRowLimitChange(limit);
+                  }}
                   className="w-24 bg-gray-100 dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md px-2 py-1 text-right"
                 />
               </div>
@@ -374,7 +361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex justify-between">
                 <span className="text-sm text-gray-600 dark:text-gray-400">Saved Queries:</span>
                 <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  {savedQueries.length} stored
+                  {savedQueryCount} stored
                 </span>
               </div>
               

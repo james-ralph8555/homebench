@@ -21,9 +21,26 @@ import {
   getMultiTabState,
   requestLeadership as requestMultiTabLeadership,
 } from './multitab/boot';
-import { executeQuery as executeClientQuery, getClientState, queryStream } from './multitab/client';
-import { getLeaderStats, setLeaderDatabase } from './multitab/leader';
-import { deleteOpfsEntries } from './opfsUtils';
+import {
+  executeQuery as executeClientQuery,
+  dropFile as dropClientFile,
+  executeScript as executeClientScript,
+  getClientState,
+  queryStream,
+  registerFile as registerClientFile,
+} from './multitab/client';
+import {
+  dropFile as dropLeaderFile,
+  executeScript as executeLeaderScript,
+  getLeaderStats,
+  registerFile as registerLeaderFile,
+  setLeaderDatabase,
+  stopWork,
+} from './multitab/leader';
+import { deleteOpfsFile } from './opfsUtils';
+import type { ScriptOptions } from './scriptRunner';
+import { toast } from './toast';
+import { toErrorMessage } from './utils';
 
 // =============================================================================
 // TYPE DEFINITIONS
@@ -99,7 +116,8 @@ export function isOpfsSupported(): boolean {
  */
 async function getDuckDbBundle(options: DatabaseOptions = {}): Promise<duckdb.DuckDBBundle> {
   const DUCKDB_VERSION = '1.29.1-dev269.0';
-  const BASE_URL = `/duckdb/${DUCKDB_VERSION}`;
+  // Absolute, because the worker resolves these relative to its own address
+  const BASE_URL = `${window.location.origin}/duckdb/${DUCKDB_VERSION}`;
 
   // Define bundles using public URLs - no webpack bundling needed
   const MANUAL_BUNDLES: duckdb.DuckDBBundles = {
@@ -198,7 +216,7 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
     
     // Helper function to create a fresh database instance
     const createDatabaseInstance = async (): Promise<duckdb.AsyncDuckDB> => {
-      const worker = new Worker(bundle.mainWorker!);
+      const worker = new Worker(new URL('./duckdb.worker.ts', import.meta.url), { name: bundle.mainWorker! });
       const logger = new duckdb.ConsoleLogger();
       const dbInstance = new duckdb.AsyncDuckDB(logger, worker);
       
@@ -232,75 +250,34 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
       if (opfsSupported && dbPath.startsWith('opfs://')) {
         logger.debug('Attempting to open OPFS database:', dbPath);
         
+        const open = () => db.open({ path: dbPath, accessMode: duckdb.DuckDBAccessMode.READ_WRITE });
         try {
-          await db.open({
-            path: dbPath,
-            accessMode: duckdb.DuckDBAccessMode.READ_WRITE,
+          await open();
+        } catch (error) {
+          if (!toErrorMessage(error).includes('replaying WAL file')) throw error;
+
+          // The log contradicts the database file. Versions of this app without
+          // duckdb.worker.ts could leave one behind whose changes had all been saved.
+          logger.warn('Opening the database without its write-ahead log, which cannot be applied:', error);
+          await db.terminate();
+          await deleteOpfsFile(`${dbPath.slice('opfs://'.length)}.wal`);
+          db = await createDatabaseInstance();
+          await open();
+          toast({
+            title: 'Your saved data was restored',
+            description: 'If the last visit ended unexpectedly, its latest changes may be missing.'
           });
-          
-          // Test write access by creating a simple checkpoint
-          const testConn = await db.connect();
-          try {
-            await testConn.query('CHECKPOINT');
-            logger.info('OPFS database opened successfully with write access');
-          } catch (checkpointError) {
-            logger.warn('OPFS database opened but checkpoint failed:', checkpointError);
-          } finally {
-            await testConn.close();
-          }
-        } catch (walError: any) {
-          // Check if this is a WAL replay error due to table conflicts
-          if (walError.message?.includes('Table with name') && walError.message?.includes('already exists') && 
-              walError.message?.includes('replaying WAL file')) {
-            
-            logger.warn('WAL recovery conflict detected, attempting to resolve by clearing corrupted WAL...', walError.message);
-            
-            try {
-              // Try to clear the problematic WAL file by opening with a fresh database
-              // First terminate the current database instance
-              await db.terminate();
-              
-              // Create a new instance and try to open with recovery
-              db = await createDatabaseInstance();
-              logger.debug('Created fresh DuckDB instance for WAL recovery');
-              
-              // Remove the corrupted OPFS database to start fresh
-              // This is safer than trying to manually fix WAL conflicts.
-              // Only delete files: resetting the manager here would tear down
-              // the multi-tab state this database is being opened for.
-              await deleteOpfsEntries();
-              logger.info('Cleared corrupted OPFS data to resolve WAL conflict');
-              
-              // Now open a fresh database
-              await db.open({
-                path: dbPath,
-                accessMode: duckdb.DuckDBAccessMode.READ_WRITE,
-              });
-              
-              logger.info('WAL conflict resolved - opened fresh database');
-              
-              // Notify about WAL recovery via recovery callback if available
-              try {
-                const { triggerRecoveryNotification } = await import('./durableOperations');
-                triggerRecoveryNotification(
-                  'Database recovered from corrupted state - starting with fresh session', 
-                  'warning'
-                );
-              } catch (notificationError) {
-                logger.debug('Could not send recovery notification:', notificationError);
-              }
-            } catch (recoveryError) {
-              logger.warn('WAL recovery failed, falling back to in-memory database:', recoveryError);
-              throw recoveryError; // This will trigger the fallback below
-            }
-          } else if (walError.message?.includes('Table with name') && walError.message?.includes('already exists')) {
-            // This is a regular catalog error that should be displayed to the user
-            // Don't try to recover - just let it bubble up to the UI
-            throw walError;
-          } else {
-            // Re-throw all other non-WAL errors
-            throw walError;
-          }
+        }
+
+        // Test write access, and save what was only in the write-ahead log
+        const testConn = await db.connect();
+        try {
+          await testConn.query('CHECKPOINT');
+          logger.info('OPFS database opened successfully with write access');
+        } catch (checkpointError) {
+          logger.warn('OPFS database opened but checkpoint failed:', checkpointError);
+        } finally {
+          await testConn.close();
         }
       } else {
         logger.info('OPFS not supported or not requested, using in-memory database');
@@ -325,6 +302,11 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
       await db.open({
         path: ':memory:',
         accessMode: duckdb.DuckDBAccessMode.READ_WRITE,
+      });
+      toast({
+        variant: 'error',
+        title: 'Your saved data could not be opened',
+        description: 'This tab works with an empty, temporary database. Reload the page to try again.'
       });
     }
     
@@ -479,6 +461,7 @@ export class DuckDBManager {
 
     const state = await opening?.catch(() => null);
     if (state) {
+      await stopWork();
       await closeDatabase(state);
     }
   }
@@ -559,6 +542,7 @@ export class DuckDBManager {
     this.dbState = null;
     this.bootPromise = null;
     if (state) {
+      await stopWork();
       await closeDatabase(state);
     }
     DuckDBManager.instance = null;
@@ -603,6 +587,30 @@ export class DuckDBManager {
     } finally {
       await conn.close();
     }
+  }
+
+  /**
+   * Run statements in order on one connection, stopping at the first failure.
+   * Aborting `options.signal` interrupts the running statement.
+   */
+  public async executeScript(statements: readonly string[], options: ScriptOptions): Promise<void> {
+    const { db } = await this.getDatabaseState();
+    return db ? executeLeaderScript(statements, options) : executeClientScript(statements, options);
+  }
+
+  /**
+   * Make a local file readable to queries under `name`. Works in every tab:
+   * client tabs hand the file to the leader.
+   */
+  public async registerFile(name: string, file: File): Promise<void> {
+    const { db } = await this.getDatabaseState();
+    return db ? registerLeaderFile(name, file) : registerClientFile(name, file);
+  }
+
+  /** Undo `registerFile`, which releases the file. */
+  public async dropFile(name: string): Promise<void> {
+    const { db } = await this.getDatabaseState();
+    return db ? dropLeaderFile(name) : dropClientFile(name);
   }
 
   /**
@@ -652,15 +660,4 @@ export class DuckDBManager {
 export const getDuckDB = async (): Promise<duckdb.AsyncDuckDB> => {
   const manager = DuckDBManager.getInstance();
   return manager.getDatabase();
-};
-
-/**
- * Get a list of all user-defined tables in the database
- */
-export const getTables = async (): Promise<string[]> => {
-  const { executeReadQuery } = await import('./durableOperations');
-  const result = await executeReadQuery(
-    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'BASE TABLE' ORDER BY table_name;`
-  );
-  return (result as any).toArray().map((row: any) => row.table_name);
 };

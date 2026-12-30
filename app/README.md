@@ -36,8 +36,8 @@ flowchart LR
 - Serverless: Ships as static assets; no backend to deploy or operate.
 - Persistence: Session state saved to OPFS; queries/metadata saved to IndexedDB.
 - Multi‑tab safety: Single‑leader tab owns DuckDB; clients proxy queries via the multi‑tab transport.
-- Performance: Virtualized grids, query hints, and memory usage monitoring.
-- Visualization: Charting capabilities for query results.
+- Performance: Virtualized grids, streamed results, and memory usage monitoring.
+- Visualization: Charts of tables and query results, aggregated inside DuckDB.
 
 ## Browser Support
 
@@ -54,7 +54,7 @@ Requires WebAssembly and modern JavaScript features. If OPFS is unavailable, the
 - Remote data: Requires appropriate CORS headers.
 - DB connections: Direct server DB connections are not supported in-browser.
 - Threading: Single‑threaded by default; multi‑threading is experimental.
-- File uploads: Require the leader tab (direct DB handle) to register file handles.
+- Client tabs: Exporting query results and downloading the database require the leader tab (direct DB handle).
 
 ## WebAssembly + Next.js Config
 
@@ -81,8 +81,8 @@ sequenceDiagram
   participant MT as Multi-Tab Transport
   participant LD as Leader DuckDB
 
-  UI->>Ops: executeReadQuery / executeDurableWrite
-  Ops->>M: executeQuery / executeStreamingQuery
+  UI->>Ops: executeReadQuery / executeScript / executeDurableWrite
+  Ops->>M: executeQuery / executeScript / executeStreamingQuery
   alt Leader tab
     M->>LD: connect + query
     LD-->>M: Arrow/JSON
@@ -92,8 +92,8 @@ sequenceDiagram
     LD-->>MT: Arrow chunks / JSON batches
     MT-->>M: stream responses
   end
-  M-->>Ops: streamed results
-  Ops-->>UI: render grid/hints/metrics
+  M-->>Ops: results (per statement for scripts)
+  Ops-->>UI: render grid or chart
 ```
 
 ## Multi‑Tab Coordination
@@ -111,26 +111,39 @@ See `lib/multitab/README.md` for details.
 
 - Database file: OPFS path `opfs://homebench.db` (created by `lib/duckdbManager.initializeDatabase`).
 - Durability: Writes validate connection health, attempt automatic recovery for write‑mode corruption when detected, execute the write, and `CHECKPOINT` afterward. Retries/backoff handle transient locks; periodic flush (`flushFiles`) on interval and visibility changes.
+- Write‑ahead log: Changes that were not checkpointed yet are applied when the database is opened. If the log contradicts the database file, only the log is deleted and a notice is shown. `lib/duckdb.worker.ts` empties the log after every checkpoint, which DuckDB‑WASM does not do itself.
 - UI feedback: `lib/durableOperations.registerWriteCallbacks` drives a global “saving” indicator and commit success timestamps. Recovery messages are logged to the console.
 - Recovery: On startup, `checkDatabaseRecovery()` infers restored sessions and notifies the user (e.g., “Session restored with N tables”).
 - Session utilities: `hooks/usePersistence` exposes `loadSession`, `checkSessionExists`, `deleteSession`, and size formatting.
 
 ## Data Import
 
-- File registration: Leader tab registers local file handles with DuckDB (BROWSER_FILEREADER).
-- Ingestion: `CREATE OR REPLACE TABLE ... AS SELECT * FROM read_*('<name>')` with format‑specific readers.
-- Schema control: `createTableFromFileWithSchema` uses `lib/schemaDetection.ts` to apply type overrides; falls back to auto‑detected types if casts fail, with post‑import warnings.
+- Sources: Files, URLs, pasted text, sample data and DuckDB databases, all through `lib/dataImport.ts`. `hooks/useDataImport.ts` queues them, so one source is imported at a time.
+- File registration: The leader tab registers file handles with DuckDB (BROWSER_FILEREADER); client tabs hand their `File` to it. A file is registered only while it is read, under a unique name, because DuckDB‑WASM matches registered names by prefix.
+- Remote files: Downloaded by the browser with `fetch`, without credentials or referrer, then imported like local ones.
+- Ingestion: `CREATE TABLE ... AS SELECT * FROM read_*('<name>')` with format‑specific readers. Databases are attached read‑only and their tables and views copied.
+- Schema control: The type overrides chosen in the optional review are applied with `TRY_CAST`, with post‑import warnings about values that became NULL.
 - Limits and guards: 4GB browser WASM memory constraints; JSON reads use `maximum_object_size = 104857600` (100MB) to handle larger objects.
-- Provenance: `lib/tableMetadataStore.ts` records file→table metadata; queries are stored via Dexie (`lib/queryStore.ts`).
+- Provenance: Imported tables carry their source as a comment (`COMMENT ON TABLE`), so importing the same source again replaces its table and nothing else. The query of a URL can contain secrets and is only kept as a fingerprint.
+- Queries are stored via Dexie (`lib/queryStore.ts`).
 
 ## Visualization
 
-The application includes a visualization feature that allows users to generate charts from query results. This feature is implemented using Plotly.js.
+Charts are drawn with Plotly.js from a table or a query. DuckDB does the grouping, so a chart covers every row no matter how large the source is.
 
-- **`components/Visualization.tsx`**: The main component that renders the chart. It receives the query results and chart configuration.
-- **`components/PlotlyChart.tsx`**: A wrapper around the Plotly.js library that handles chart rendering and updates.
-- **`components/ChartConfigSidebar.tsx`**: A sidebar that allows users to configure the chart (e.g., chart type, axes, labels).
-- **`lib/plotlyTransform.ts`**: A utility that transforms the query results into a format that can be used by Plotly.js.
+```mermaid
+flowchart LR
+  S["Source\n(table or query)"] -->|profileSource| C[Columns + ranges]
+  C -->|suggestCharts| G[ChartConfig]
+  G -->|buildChartQuery| Q[SQL]
+  Q -->|DuckDB| T[One row per mark]
+  T -->|buildFigure| P[Plotly]
+```
+
+- **`lib/chartQuery.ts`**: What each chart type needs, suggestions, and the SQL for a configuration.
+- **`lib/chartData.ts`**: Column kinds, distinct counts and date ranges of a source.
+- **`lib/plotlyTransform.ts`**: Turns the result into a Plotly figure, with notes about anything left out.
+- **`components/Visualization.tsx`**: Runs the above and applies settings as they change. Appearance settings do not run a query.
 
 ## Related Docs
 

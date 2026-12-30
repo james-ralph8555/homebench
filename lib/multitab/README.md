@@ -18,7 +18,9 @@ Single‑leader multi‑tab coordination for DuckDB‑WASM. The leader tab owns 
 - Formats: Arrow IPC (preferred) or JSON batches.
 - Chunking: Arrow buffers chunked up to `maxChunkSize` (2MB default). JSON paginated with `LIMIT/OFFSET` (`defaultChunkRows` = 20k).
 - Writes: Serialized via `writeMutex` on the leader. UI writes should use `durableOperations.executeDurableWrite` which performs connection health checks, attempts recovery for write‑mode corruption, `CHECKPOINT`s after writes, and retries transient lock errors.
-- Cancellation: Implemented for the MessagePort pathway; the broadcast simulation does not support server‑side cancellation for in‑flight requests.
+- Scripts: A `script` request runs its statements on one leader connection, so temp tables and transactions carry over. The leader answers with one Arrow IPC payload per statement (`StatementPayload`) as each finishes.
+- Files: `register_file` hands a `File` picked in a client tab to the leader, which registers it with DuckDB; `drop_file` releases it. Only the reference is sent, not the contents.
+- Cancellation: `cancel` interrupts a running script on the leader, or takes it out of the queue for writes, also over the broadcast transport. The client waits for the leader's answer, which reports what still finished. Single queries sent over it run to completion.
 
 ```mermaid
 sequenceDiagram
@@ -48,12 +50,17 @@ sequenceDiagram
 - Election: Web Locks API (`homebench:duckdb`). A booting tab requests the lock with `ifAvailable`; if it gets it, it leads for as long as the tab lives. If Web Locks is unavailable, the tab assumes leadership (fallback).
 - Failover: Every client keeps a queued request for the same lock. When the leader tab closes, crashes, or reloads, the browser grants the lock to exactly one waiting client, which opens the OPFS database and starts serving queries. Queries that reach it while the database is still opening wait for it.
 - In‑flight queries: A new leader broadcasts `leader_changed`; clients reject queries that were sent to the previous leader with `LeaderCrashError` instead of waiting forever.
-- Take Control: The requesting client posts `handoff_request`. The leader checkpoints and closes its database, then answers `handoff_ready`; the requester steals the lock (`steal: true`) and opens the database. The old leader rejoins as a client. If the requester never takes over, the leader reopens its database after 10s.
+- Take Control: The requesting client posts `handoff_request`. The leader stops running scripts (`DatabaseHandedOverError`), waits up to 5s for other writes, checkpoints and closes its database, then answers `handoff_ready`; the requester steals the lock (`steal: true`) and opens the database. The old leader rejoins as a client, whose requests wait up to 5s for the new leader. If the requester never takes over, the leader reopens its database after 10s.
 - Heartbeats: Leader posts `hb` every 1.5s; clients record `lastHeartbeat` for status display only. Liveness is decided by the lock, not by heartbeats.
 
 ## Message Types
 
-- SqlRequest: `{ id, type: 'sql' | 'cancel', sql?, args?, mode: 'ro'|'rw', fmt?: 'arrow'|'json', chunkRows? }`
+- SqlRequest, by `type`:
+  - `sql`: `{ id, sql, args?, mode: 'ro'|'rw', fmt?: 'arrow'|'json', chunkRows? }`
+  - `script`: `{ id, statements, mode: 'ro'|'rw' }`
+  - `register_file`: `{ id, name, file }`
+  - `drop_file`: `{ id, name }`
+  - `cancel`: `{ id }`
 - SqlResponse: `{ id, ok: boolean, chunk? (Arrow), rows? (JSON), done?, error? }`
 - Control: `hb`, `connect`, `connect_ack`, `query`, `query_response`, `leader_changed`, `handoff_request { from }`, `handoff_ready { to }`
 
@@ -70,6 +77,8 @@ sequenceDiagram
   - `executeQuery(sql, args?, mode?)`: Returns Arrow table (auto JSON→Arrow fallback).
   - `executeQueryJson(sql, args?, mode?)`: Returns JSON rows.
   - `queryStream({ sql, args?, fmt?, chunkRows?, onArrowChunk?, onJsonChunk? })`.
+  - `executeScript(statements, { mode, signal, onResult })`: Aborting `signal` cancels on the leader.
+  - `registerFile(name, file)` / `dropFile(name)`.
   - `cancelQuery(id)` / `cancelAllQueries()` / `failInflightQueries(error)`.
   - `getClientState()` / `forceReconnect()`.
 
@@ -84,7 +93,7 @@ sequenceDiagram
 
 ## Integration Guidance
 
-- Use `durableOperations` from UI: `executeReadQuery`, `executeStreamingReadQuery`, `executeDurableWrite`.
+- Use `durableOperations` from UI: `executeReadQuery`, `executeScript`, `executeStreamingReadQuery`, `executeDurableWrite`.
 - `multiTabQuery.executeWriteQuery` is deprecated; use `executeDurableWrite` for retries + UI callbacks.
 - Components should not hold raw DB connections; the leader manages connections, clients proxy via the transport.
 

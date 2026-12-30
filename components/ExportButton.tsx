@@ -3,29 +3,32 @@
 import React, { useState } from 'react';
 import { useDuckDB } from '@/contexts/DuckDBContext';
 import { exportQueryAsFile, suggestFileName, ExportFormat } from '@/lib/exportUtils';
+import { Download, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/DropdownMenu';
+import { toast } from '@/lib/toast';
+import { toErrorMessage } from '@/lib/utils';
 
 interface ExportButtonProps {
+  /** The query whose full result to export */
   query: string;
-  disabled?: boolean;
 }
 
-export const ExportButton: React.FC<ExportButtonProps> = ({ query, disabled }) => {
+export const ExportButton: React.FC<ExportButtonProps> = ({ query }) => {
   const { db, multiTabStatus } = useDuckDB();
   const [isExporting, setIsExporting] = useState(false);
 
   const handleExport = async (format: ExportFormat) => {
-    if (!db || !query.trim()) return;
+    if (!db) return;
 
     setIsExporting(true);
 
     try {
       const fileName = suggestFileName(query, format);
       await exportQueryAsFile(db, query, fileName, format);
-    } catch (error: any) {
-      console.error('Export failed:', error);
-      alert(`Export failed: ${error.message}`);
+      toast({ variant: 'success', title: `Exported ${fileName}` });
+    } catch (error) {
+      toast({ variant: 'error', title: 'Export failed', description: toErrorMessage(error) });
     } finally {
       setIsExporting(false);
     }
@@ -40,34 +43,25 @@ export const ExportButton: React.FC<ExportButtonProps> = ({ query, disabled }) =
   ];
 
   const isClientTab = multiTabStatus?.role === 'client';
-  const isButtonDisabled = disabled || isExporting || !query.trim() || isClientTab;
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          variant="secondary"
-          disabled={isButtonDisabled}
-          className="w-[120px]"
-          title={isClientTab ? 'Export from main tab' : undefined}
+          variant="outline"
+          size="sm"
+          disabled={isExporting || isClientTab}
+          title={isClientTab ? 'Export from main tab' : 'Save all rows of this query. Runs it again.'}
         >
-          {isExporting ? (
-            <span className="inline-flex items-center">
-              <span className="animate-spin rounded-full h-4 w-4 border-b-2 border-current mr-2" />
-              Exporting...
-            </span>
-          ) : isClientTab ? (
-            'Export (main tab)'
-          ) : (
-            'Export'
-          )}
+          {isExporting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+          {isExporting ? 'Exporting…' : isClientTab ? 'Export (main tab)' : 'Export'}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuLabel>Export Format</DropdownMenuLabel>
         <DropdownMenuSeparator />
         {exportOptions.map((option) => (
-          <DropdownMenuItem key={option.format} onSelect={(e) => { e.preventDefault(); handleExport(option.format); }} className="flex flex-col items-start">
+          <DropdownMenuItem key={option.format} onSelect={() => void handleExport(option.format)} className="flex flex-col items-start">
             <span className="font-medium">{option.label}</span>
             <span className="text-sm text-muted-foreground">{option.description}</span>
           </DropdownMenuItem>

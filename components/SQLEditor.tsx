@@ -1,134 +1,213 @@
 'use client';
 
-import React, { useMemo, useCallback, useEffect, useState } from 'react';
-import CodeMirror from '@uiw/react-codemirror';
-import { sql } from '@codemirror/lang-sql';
+import React, { useMemo, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror';
+import { linter, setDiagnostics } from '@codemirror/lint';
+import { Prec } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { EditorView } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 import { hbPlaceholderSkin } from '@/editor/brandTheme';
-import { useDuckDB } from '@/contexts/DuckDBContext';
-import { executeQuery } from '@/lib/multiTabQuery';
+import { duckdbLanguage } from '@/editor/duckdbLanguage';
+import type { SchemaCatalog } from '@/hooks/useSchemaCatalog';
+import { formatIdent, statementAt } from '@/lib/sqlText';
+import { toast } from '@/lib/toast';
+import { toErrorMessage } from '@/lib/utils';
+
+/** `all` runs the selection, or everything when nothing is selected. */
+export type RunTarget = 'all' | 'statement';
+
+export interface ErrorMarker {
+  from: number;
+  to: number;
+  message: string;
+}
+
+export interface SQLEditorHandle {
+  /** The SQL to run and its offset in the editor. */
+  getRunText(target: RunTarget): { text: string; offset: number };
+  /** Insert a table or column name at the cursor, quoted if necessary. */
+  insertName(name: string, kind: 'table' | 'column'): void;
+  /** Format the selection, or everything when nothing is selected. */
+  format(): Promise<void>;
+  focus(): void;
+}
 
 interface SQLEditorProps {
   value: string;
   onChange: (value: string) => void;
-  className?: string;
-  style?: React.CSSProperties;
+  catalog: Pick<SchemaCatalog, 'tables' | 'functions'>;
+  theme: 'light' | 'dark';
+  height: number;
+  /** Underlines the part of the text a failed query complained about. */
+  errorMarker?: ErrorMarker | null;
+  onRun: (target: RunTarget) => void;
+  onSave: () => void;
+  onSelectionChange?: (hasSelection: boolean) => void;
+  /** Start with the cursor at the end of the text, ready for typing. */
+  autoFocus?: boolean;
   // When true, force the compact/mobile placeholder
   useMobilePlaceholder?: boolean;
 }
 
-export const SQLEditor: React.FC<SQLEditorProps> = ({ 
-  value, 
-  onChange, 
-  className = '',
-  style = {},
+export const SQLEditor = React.forwardRef<SQLEditorHandle, SQLEditorProps>(({
+  value,
+  onChange,
+  catalog,
+  theme,
+  height,
+  errorMarker,
+  onRun,
+  onSave,
+  onSelectionChange,
+  autoFocus,
   useMobilePlaceholder
-}) => {
-  const { db } = useDuckDB();
-  const [cmSchema, setCmSchema] = useState<Record<string, string[]>>({});
-  const [schemaCache, setSchemaCache] = useState<Map<string, { data: Record<string, string[]>, timestamp: number }>>(new Map());
+}, ref) => {
+  const { tables, functions } = catalog;
   const [isMobile, setIsMobile] = useState(false);
+  const editorRef = useRef<ReactCodeMirrorRef>(null);
+  // Until the editor is used its cursor sits at the very start, which is not where names should go
+  const hasBeenFocused = useRef(false);
 
-  // Load DuckDB schema for autocomplete
-  const loadDuckDBSchema = useCallback(async () => {
-    if (!db) return;
+  const handle = useMemo<SQLEditorHandle>(() => ({
+    getRunText(target) {
+      const state = editorRef.current?.view?.state;
+      if (!state) return { text: '', offset: 0 };
+      const { from, to, head } = state.selection.main;
+      if (target === 'statement') {
+        const statement = statementAt(state.doc.toString(), head);
+        return { text: statement?.text ?? '', offset: statement?.from ?? 0 };
+      }
+      return from === to ? { text: state.doc.toString(), offset: 0 } : { text: state.sliceDoc(from, to), offset: from };
+    },
 
-    // Check cache first (5 second cache)
-    const cacheKey = 'sql-schema';
-    const cached = schemaCache.get(cacheKey);
-    const now = Date.now();
-    if (cached && (now - cached.timestamp) < 5000) {
-      setCmSchema(cached.data);
-      return;
-    }
-
-    try {
-      // Get all tables
-      const tablesResult = await executeQuery(`
-        SELECT table_name 
-        FROM information_schema.tables 
-        WHERE table_schema = 'main'
-        ORDER BY table_name
-      `);
-
-      const tableNames = tablesResult.toArray().map((row: any) => row.toJSON().table_name);
-      
-      // Build schema map for CodeMirror: "schema.table" -> ["col1", "col2", ...]
-      const schema: Record<string, string[]> = {};
-      
-      // Load columns for all tables in parallel
-      const columnPromises = tableNames.map(async (tableName: string) => {
-        try {
-          const columnsResult = await executeQuery(`
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_name = '${tableName}'
-            ORDER BY ordinal_position
-          `);
-          
-          const columns = columnsResult.toArray().map((row: any) => row.toJSON().column_name);
-          schema[`main.${tableName}`] = columns;
-          // Also add without schema prefix for convenience
-          schema[tableName] = columns;
-        } catch (error) {
-          console.warn(`Failed to load columns for table ${tableName}:`, error);
-        }
+    insertName(name, kind) {
+      const view = editorRef.current?.view;
+      if (!view) return;
+      const end = view.state.doc.length;
+      const { from, to } = hasBeenFocused.current ? view.state.selection.main : { from: end, to: end };
+      const previousWord = /[\p{L}\p{N}_"]+$/u.exec(view.state.sliceDoc(Math.max(0, from - 64), from))?.[0];
+      // Clicking several columns in a row builds a list
+      const isNameBefore = previousWord !== undefined && (previousWord.endsWith('"') || formatIdent(previousWord) === previousWord);
+      const separator = previousWord === undefined ? '' : kind === 'column' && isNameBefore ? ', ' : ' ';
+      const insert = separator + formatIdent(name);
+      view.dispatch({
+        changes: { from, to, insert },
+        selection: { anchor: from + insert.length },
+        scrollIntoView: true,
+        userEvent: 'input'
       });
-      
-      await Promise.all(columnPromises);
-      
-      // Cache the result
-      setSchemaCache(prev => new Map(prev.set(cacheKey, { data: schema, timestamp: now })));
-      setCmSchema(schema);
-    } catch (error) {
-      console.warn('Failed to load DuckDB schema for autocomplete:', error);
-    }
-  }, [db, schemaCache]);
+      view.focus();
+    },
 
-  // Load schema when database becomes available or changes
-  useEffect(() => {
-    if (db) {
-      loadDuckDBSchema();
+    async format() {
+      const view = editorRef.current?.view;
+      if (!view) return;
+      try {
+        // Loaded on first use: the formatter is large and most sessions never need it
+        const { duckdb, formatDialect } = await import('sql-formatter');
+        const { doc, selection } = view.state;
+        const isWholeText = selection.main.empty;
+        const from = isWholeText ? 0 : selection.main.from;
+        const to = isWholeText ? doc.length : selection.main.to;
+        const insert = formatDialect(view.state.sliceDoc(from, to), { dialect: duckdb, keywordCase: 'upper' });
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: isWholeText
+            ? { anchor: Math.min(selection.main.head, insert.length) }
+            : { anchor: from, head: from + insert.length },
+          userEvent: 'input.format'
+        });
+        view.focus();
+      } catch (error) {
+        // Everything after the first line is a dump of the formatter's grammar
+        toast({ variant: 'error', title: 'Could not format this SQL', description: toErrorMessage(error).split('\n')[0] });
+      }
+    },
+
+    focus() {
+      editorRef.current?.view?.focus();
     }
-  }, [db, loadDuckDBSchema]);
+  }), []);
+  useImperativeHandle(ref, () => handle, [handle]);
+
+  // Editor extensions outlive renders, so they reach the current callbacks through a ref
+  const callbacks = useRef({ onRun, onSave, onSelectionChange });
+  useEffect(() => {
+    callbacks.current = { onRun, onSave, onSelectionChange };
+  }, [onRun, onSave, onSelectionChange]);
+
+  // A freshly mounted editor has no selection
+  useEffect(() => {
+    callbacks.current.onSelectionChange?.(false);
+  }, []);
+
+  const interactions = useMemo(() => {
+    const command = (action: () => void) => () => {
+      action();
+      return true;
+    };
+    return [
+      // Above the default keymap, which binds Mod-Enter to "insert blank line"
+      Prec.highest(keymap.of([
+        { key: 'Mod-Enter', run: command(() => callbacks.current.onRun('all')), preventDefault: true },
+        { key: 'Mod-Shift-Enter', run: command(() => callbacks.current.onRun('statement')), preventDefault: true },
+        { key: 'Mod-s', run: command(() => callbacks.current.onSave()), preventDefault: true },
+        { key: 'Shift-Alt-f', run: command(() => void handle.format()), preventDefault: true },
+      ])),
+      // Holds the error underline; part of the base setup so it survives reconfiguration
+      linter(null),
+      EditorView.updateListener.of((update) => {
+        if (update.focusChanged && update.view.hasFocus) hasBeenFocused.current = true;
+        const hasSelection = !update.state.selection.main.empty;
+        if (hasSelection === update.startState.selection.main.empty) {
+          callbacks.current.onSelectionChange?.(hasSelection);
+        }
+      }),
+    ];
+  }, [handle]);
+
+  const language = useMemo(() => duckdbLanguage(tables, functions), [tables, functions]);
 
   // Memoize extensions to prevent recreation on every render
   const extensions = useMemo(() => [
-    sql({
-      schema: cmSchema,
-      upperCaseKeywords: true,
-      defaultSchema: 'main'
-    }),
+    interactions,
+    language,
     EditorView.theme({
       '&': {
         fontSize: '14px',
       },
-      '.cm-editor': {
-        minHeight: '18em',
-      },
       '.cm-content': {
         padding: '8px 0px',
-        // Ensure at least 12 lines visible by default (12 * 1.5em = 18em)
-        minHeight: '18em',
         lineHeight: '1.5', // Better readability
       },
-      '.cm-focused': {
+      '&.cm-focused': {
         outline: 'none',
       },
       '.cm-scroller': {
         fontFamily: 'var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace',
-        minHeight: '18em',
       },
     }),
     // Performance: Disable some features for large queries
     EditorView.lineWrapping,
-    // Brand gradient placeholder + mono stack (JetBrains Mono preferred)
-    hbPlaceholderSkin,
-  ], [cmSchema]);
+    // Brand gradient placeholder + mono stack (JetBrains Mono preferred). Its
+    // transparent surfaces have to win over the color theme's background.
+    Prec.high(hbPlaceholderSkin),
+  ], [interactions, language]);
+
+  useEffect(() => {
+    const view = editorRef.current?.view;
+    if (!view) return;
+    const end = view.state.doc.length;
+    view.dispatch(setDiagnostics(
+      view.state,
+      errorMarker && errorMarker.to <= end ? [{ ...errorMarker, severity: 'error' }] : []
+    ));
+  }, [errorMarker]);
 
   // Multiline ASCII + mission statement placeholder shown when editor empty
-  const HB_ASCII = String.raw`Upload some data to get started!
+  const hint = tables.length > 0 ? 'Write a query or pick a table.' : 'Import some data to get started!';
+
+  const HB_ASCII = String.raw`${hint}
 
            .7J~.           888    888                             888888b.                          888      
      JGG~..::~YGP7.        888    888                             888  "88b                         888      
@@ -142,7 +221,7 @@ export const SQLEditor: React.FC<SQLEditorProps> = ({
     ^!~~~^^^. ........     Privacy-by-Design SQL Workbench.
 `;
 
-  const HB_ASCII_MOBILE = String.raw`Upload some data to get started!
+  const HB_ASCII_MOBILE = String.raw`${hint}
 
            .7J~.           
      JGG~..::~YGP7.        
@@ -175,15 +254,19 @@ SQL Workbench.
   }, [useMobilePlaceholder]);
 
   return (
-    <div className={`stable-container no-layout-contain overflow-hidden ${className}`} style={{ ...style, minHeight: style.height || 'calc(18em + 44px)' }}>
+    <div className="stable-container no-layout-contain overflow-hidden rounded-md border bg-muted/20" style={{ height }}>
       <CodeMirror
+        ref={editorRef}
         value={value}
-        // Default to 12 lines worth of height; if explicit height provided, subtract container padding/borders
-        height={style.height ? `${parseInt(style.height.toString()) - 44}px` : '18em'}
-        minHeight={'18em'}
-        theme={oneDark}
+        height={`${height - 2}px`}
+        theme={theme === 'dark' ? oneDark : 'light'}
         extensions={extensions}
         onChange={onChange}
+        onCreateEditor={(view) => {
+          if (!autoFocus) return;
+          view.dispatch({ selection: { anchor: view.state.doc.length } });
+          view.focus();
+        }}
         placeholder={(useMobilePlaceholder ?? isMobile) ? HB_ASCII_MOBILE : HB_ASCII}
         basicSetup={{
           lineNumbers: true,
@@ -199,4 +282,6 @@ SQL Workbench.
       />
     </div>
   );
-};
+});
+
+SQLEditor.displayName = 'SQLEditor';

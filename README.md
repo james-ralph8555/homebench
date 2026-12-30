@@ -19,41 +19,67 @@
 
 ## Usage
 
-1. Upload data: CSV, Parquet, JSON, or Excel (.xlsx) from your computer
-2. Write SQL: Use the built-in editor with hints
-3. Run query: Execute locally in your browser (DuckDB‑WASM)
-4. View results: Explore in a fast, virtualized grid
-5. Visualize: Create charts from your query results
-6. Export/share: Download results (CSV, Parquet, JSON)
+1. Import data: Drop files anywhere on the page, choose them, paste cells from a spreadsheet, or enter a URL. No data at hand? Load the sample data.
+2. Write SQL: Autocomplete knows your tables, columns and DuckDB's functions. Click a name in the schema to insert it.
+3. Run it: Queries run locally in your browser (DuckDB‑WASM) and can be stopped at any time
+4. View results: Explore in a fast, virtualized grid, or copy the rows into a spreadsheet
+5. Visualize: Choose `Chart` above a result, or in a table's menu
+6. Export/share: Download results (CSV, Parquet, JSON) and charts (PNG, SVG, interactive HTML)
 7. Persist session: Your database is saved to OPFS automatically
 
 New to DuckDB SQL? Start here: https://duckdb.org/docs/stable/sql/introduction
 
-### Explain / Analyze
-- Use the `Explain` button to run `EXPLAIN <your query>` and inspect the textual execution plan.
-- Use the `Analyze` button to run `EXPLAIN ANALYZE <your query>` and see profiled timings. The app also attempts to parse DuckDB's JSON explain output when available.
-  - Visual flame graphs are not included; profiling is presented as textual plans (with optional JSON parsing when available).
+### Importing
+- Formats: CSV, TSV, Parquet, JSON (also newline-delimited), Excel (.xlsx) and DuckDB database files. CSV and JSON may be gzipped.
+- Every file becomes a table named after it. Importing the same file again replaces its table; a different table with that name is kept and the new one gets a number (`sales_2`).
+- A table's comment says where it came from, which is how it is recognized. Point at the table in the schema to read it. Renaming the table keeps the comment, creating the table anew with SQL removes it.
+- From a URL, your browser downloads the file directly from that server, without cookies or a referrer. The server has to allow this (CORS). Links to files on GitHub work as they are.
+- To change column types before importing, turn on `Review column types before importing files`.
+
+### Keyboard shortcuts
+
+On macOS, use Cmd instead of Ctrl.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Enter | Run the selected SQL, or everything |
+| Ctrl+Shift+Enter | Run the statement at the cursor |
+| Ctrl+S | Save the query |
+| Shift+Alt+F | Format the SQL |
+| F2, Delete | Rename or close the focused query tab |
+
+A script can contain several statements. They run in order on one connection, so temporary tables and transactions work, and each statement keeps its own result.
+
+### Charts
+- Charts aggregate all rows of a table or query inside DuckDB. Charting or exporting a result therefore runs its query again.
+- When there are still more points to draw than the chart row limit (Settings), as in a large scatter plot, a random sample is shown. Of many categories or series, the largest are shown. A note below the chart tells when that happens.
+- NaN and infinite values are skipped.
+- `SQL behind this chart` shows the query, which can be opened in the editor.
+- Dates are grouped to fit the chart; time zones are shown in UTC.
+
+### Explain / Profile
+- The menu next to `Run` has `Explain statement`, which shows the execution plan (`EXPLAIN`), and `Run and profile statement`, which executes the statement and shows timings (`EXPLAIN ANALYZE`).
 
 ## Core Features (Implemented)
 
 - **Privacy by design**: All data stays on your device; nothing is sent to a server
 - **High-performance analytics**: Run SQL over millions of rows at interactive speeds using DuckDB-WASM
-- **Multiple data formats**: Import and join CSV, Parquet, JSON, and Excel (.xlsx)
+- **Multiple data formats**: Import and join CSV, TSV, Parquet, JSON, Excel (.xlsx) and DuckDB databases, from files, URLs or the clipboard
+- **Script editor**: Query tabs, live autocomplete, formatting, error positions marked in the SQL, and results per statement
 - **Persistent sessions**: Full database snapshots saved to Origin Private File System (OPFS)
 - **Multi-tab support**: Single-writer lock mechanism enables concurrent multi-tab usage
-- **Virtualized results grid**: AG Grid with row/column virtualization for smooth performance on large datasets
-- **Real-time performance monitoring**: Query optimization with automatic LIMIT injection and memory usage tracking
-- **Interactive schema explorer**: Database schema browser with caching for quick navigation
+- **Virtualized results grid**: AG Grid with row/column virtualization. The grid shows about the first 100,000 rows of a result; charts and exports use all of them
+- **Interactive schema explorer**: Search tables and columns, preview, summarize, chart or delete them
 - **Data export**: Export query results in CSV, Parquet, and JSON formats
-- **Visualization**: Generate charts from query results using Plotly.js
+- **Visualization**: Bar, line, area, scatter, pie, histogram, box and heatmap charts of tables and query results, with suggestions based on the columns
 - **Refined UI**: shadcn/ui-based interface with inline schema preview, polished menus, and consolidated panels
 - **Zero setup**: Static site generation for serverless hosting - just open and start querying
 
 ## Roadmap
 
 - **Excel export**: Export query results to Excel/XLSX format
-- External data connectors: HTTP(S) CSV/Parquet with optional caching
-- Advanced import controls: CSV options, date/time hints, multi-file/partitioned ingest, progress + cancel
+- External data connectors: caching of remote files, sources that need credentials
+- Advanced import controls: CSV options, date/time hints, partitioned ingest, cancel
 - Streaming results by default in UI (Arrow/JSON with back-pressure)
 - Smart resource management: idle pre-warm of OPFS/WASM
 - Shareable workspaces: export zip with OPFS files + metadata
@@ -104,11 +130,12 @@ npm start
 #### Core System Components
 - `DuckDBProvider` (`contexts/DuckDBContext.tsx`): Singleton DuckDB-WASM instance with OPFS persistence
 - `TabbedWorkbench` (`components/TabbedWorkbench.tsx`): Main UI orchestrating all features
-- `FileUploader` (`components/FileUploader.tsx`): File ingestion with shadcn/ui components
-- `SchemaPreviewInline` (`components/SchemaPreviewInline.tsx`): Inline schema detection and type override workflow with live converted sample preview (uses `lib/durableOperations.executeReadQuery` with `TRY_CAST`).
+- `FileUploader` (`components/FileUploader.tsx`): Import page for files, URLs, pasted text and sample data
+- `SchemaPreviewInline` (`components/SchemaPreviewInline.tsx`): Optional review of column types before an import, with a live converted sample
 - `SQLEditor` (`components/SQLEditor.tsx`): CodeMirror-based SQL editor
-- `ResultsGrid` (`components/ResultsGrid.tsx`): AG Grid virtualized results display
-- `SchemaExplorer` (`components/SchemaExplorer.tsx`): Database schema browser with caching
+- `ResultsPanel` (`components/ResultsPanel.tsx`): Results of each statement of a script, with copy, chart and export
+- `Visualization` (`components/Visualization.tsx`): Chart of a table or query, configured live
+- `SchemaExplorer` (`components/SchemaExplorer.tsx`): Searchable database schema with actions per table
 
 #### Initialization Lifecycle
 - Context state: `DuckDBProvider` exposes `initializationStage: 'not_started' | 'loading' | 'ready' | 'error'` and a computed `isReady`.
@@ -119,12 +146,14 @@ npm start
 - Backward compatibility: Existing `isLoading` and `error` remain; prefer `initializationStage`/`isReady` in new code.
 
 #### Engine & Storage Libraries
-- `/lib/performanceUtils.ts`: Query optimization and performance analysis
+- `/lib/scriptRunner.ts`, `/lib/sqlText.ts`: Script execution and the SQL text handling behind it
+- `/lib/dataImport.ts`: Imports from files, URLs, text and DuckDB databases
+- `/lib/chartQuery.ts`, `/lib/plotlyTransform.ts`: Chart SQL and the figures made from its result
+- `/lib/arrowValues.ts`: Reads Arrow values the way DuckDB prints them
 - `/lib/opfsUtils.ts`: Origin Private File System operations
 - `/lib/persistence.ts`: Session save/load functionality  
 - `/lib/exportUtils.ts`: Data export in multiple formats
 - `/lib/queryStore.ts`: Saved queries management with IndexedDB (Dexie)
-- `/lib/tableMetadataStore.ts`: Table metadata tracking with IndexedDB
 
 #### Multi-tab Architecture
 - `lib/multitab/`: Leader election, heartbeats, and serialized writes
@@ -147,15 +176,8 @@ For detailed technical specifications, see the individual component and library 
 
 ## Troubleshooting
 
-- Database write capability corrupted: If you see an error like “Database write capability corrupted…”, first refresh the page and retry. If it persists, open Settings → Storage and use “Clear OPFS data”, then reload the app and re‑import your files. This clears the local database files stored in your browser.
-
-## Known Issues
-
-- Tab bar horizontal overflow on desktop: On large/desktop viewports, the SQL tab strip can expand beyond the right edge instead of showing an internal horizontal scrollbar. This pushes tabs off-screen. Mobile and medium widths behave correctly.
-  - Status: Open.
-  - Scope: Affects `components/TabbedSQLEditor.tsx` and the tab bar container.
-  - Workarounds: Reduce the browser width slightly; use trackpad or Shift+MouseWheel to scroll horizontally over the tab strip; temporarily close unused tabs.
-  - Dev notes: The issue appears tied to flex container min-width and overflow interplay at larger breakpoints. The intended structure is a scroll container (`overflow-x-auto`, `min-w-0`, `flex-1`) that contains a `TabsList` sized to content (`w-max`, `whitespace-nowrap`). Ancestor containers may require `min-w-0` to allow shrinking. See `TabbedSQLEditor` around the tab bar for class names and future fixes.
+- Your saved data could not be opened: The browser did not let this tab open the saved database, so the tab works with an empty, temporary one. Nothing is lost. Close other HomeBench tabs and reload the page.
+- Database write capability corrupted: If you see an error like “Database write capability corrupted…”, first refresh the page and retry. If it persists, open Settings → Data Management and use “Wipe OPFS Data”, then reload the app and re‑import your files. This clears the local database files stored in your browser.
 
 ## Development
 
@@ -166,6 +188,8 @@ homebench/
 ├── app/                # Next.js App Router (see app/README.md)
 ├── components/         # React components (see components/README.md)
 ├── contexts/           # React context providers
+├── editor/             # CodeMirror language support and theme
+├── hooks/              # State behind the workbench (queries, imports, schema)
 ├── lib/                # Engine + persistence (see lib/README.md)
 ├── .docs_for_ai/       # AI assistant documentation
 └── README.md           # Project overview
@@ -194,8 +218,9 @@ npm run test:watch   # Watch mode for tests
 
 This repo uses Vitest with a `jsdom` environment to unit test browser-facing utilities in `lib/` with minimal mocking.
 
-- Tests are colocated with sources (e.g., `lib/*.test.ts`).
+- Tests live next to the sources in `__tests__/` folders.
 - `test/setup.ts` loads `fake-indexeddb/auto` and adds small polyfills (e.g., `URL.createObjectURL`).
+- `test/duckdb.ts` runs the DuckDB build the app ships inside the test process. Use it, with `// @vitest-environment node`, for code that writes SQL or reads results.
 - Coverage reports are generated with the `v8` provider into `coverage/`.
 
 ## Browser Support & Limitations

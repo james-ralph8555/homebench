@@ -2,24 +2,6 @@ import React from 'react';
 
 type IconProps = React.SVGProps<SVGSVGElement> & { size?: number };
 
-export const GearIcon: React.FC<IconProps> = ({ size = 20, className = '', ...props }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    {...props}
-  >
-    <path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" />
-    <path d="M19.4 15a1 1 0 0 0 .2-1.1l-.5-1a1 1 0 0 1 .1-1l.6-1.1a1 1 0 0 0-.2-1.2l-1-.9a1 1 0 0 0-1.1-.2l-1.2.5a1 1 0 0 1-1 0l-1.1-.5a1 1 0 0 0-1.2.2l-.9 1a1 1 0 0 0-.2 1.1l.5 1.1a1 1 0 0 1 0 1l-.5 1.1a1 1 0 0 0 .2 1.1l.9 1a1 1 0 0 0 1.2.2l1.1-.5a1 1 0 0 1 1 0l1.2.5a1 1 0 0 0 1.1-.2l1-.9Z" />
-  </svg>
-);
-
 // Right-pointing triangle. Rotate with CSS for collapsed/expanded states.
 export const TriangleIcon: React.FC<IconProps> = ({ size = 14, className = '', ...props }) => (
   <svg
@@ -62,15 +44,6 @@ export const FileIcon: React.FC<IconProps> = ({ size = 16, className = '', ...pr
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
     <path d="M14 2v6h6" />
-  </svg>
-);
-
-export const ChartIcon: React.FC<IconProps> = ({ size = 32, className = '', ...props }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
-    <path d="M3 3v18h18" />
-    <rect x="7" y="9" width="3" height="7" />
-    <rect x="12" y="5" width="3" height="11" />
-    <rect x="17" y="12" width="3" height="4" />
   </svg>
 );
 
@@ -127,17 +100,6 @@ export const PlusIcon: React.FC<IconProps> = ({ size = 16, className = '', ...pr
   </svg>
 );
 
-export const GripVerticalIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
-    <circle cx="9" cy="12" r="1" />
-    <circle cx="9" cy="5" r="1" />
-    <circle cx="9" cy="19" r="1" />
-    <circle cx="15" cy="12" r="1" />
-    <circle cx="15" cy="5" r="1" />
-    <circle cx="15" cy="19" r="1" />
-  </svg>
-);
-
 export const InfoIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
     <circle cx="12" cy="12" r="10" />
@@ -150,20 +112,6 @@ export const SearchIcon: React.FC<IconProps> = ({ size = 16, className = '', ...
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
     <circle cx="11" cy="11" r="8" />
     <path d="m21 21-4.35-4.35" />
-  </svg>
-);
-
-export const ClockIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
-    <circle cx="12" cy="12" r="10" />
-    <polyline points="12,6 12,12 16,14" />
-  </svg>
-);
-
-export const CopyIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
-    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
   </svg>
 );
 

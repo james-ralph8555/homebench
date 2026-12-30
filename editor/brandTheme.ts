@@ -30,10 +30,9 @@ export const hbPlaceholderSkin = EditorView.theme(
     ".cm-editor": { backgroundColor: "transparent" },
     ".cm-scroller": { backgroundColor: "transparent" },
     ".cm-gutters": { backgroundColor: "transparent" },
+    ".cm-activeLineGutter": { backgroundColor: "transparent" },
 
-    // Preserve ASCII alignment; CM will still wrap when .cm-lineWrapping is present
     ".cm-content": {
-      whiteSpace: "pre",
       tabSize: "4",
       paddingTop: "10px",
       fontFamily: MONO_STACK,

@@ -44,8 +44,8 @@ describe('exportUtils: exportQueryAsFile', () => {
 
   it('wraps SELECT in COPY for CSV/JSON/PARQUET', async () => {
     const { db, executed } = makeDb();
-    await exportQueryAsFile(db, 'SELECT 1', 'x.csv', 'CSV');
-    expect(executed[0].toUpperCase()).toContain('COPY (SELECT 1)');
+    await exportQueryAsFile(db, 'SELECT 1;', 'x.csv', 'CSV');
+    expect(executed[0].toUpperCase()).toMatch(/^COPY \(.*\(\s*SELECT 1\s*\)\) TO/);
     expect(executed[0].toUpperCase()).toContain('FORMAT CSV');
 
     executed.length = 0;
@@ -56,6 +56,15 @@ describe('exportUtils: exportQueryAsFile', () => {
     executed.length = 0;
     await exportQueryAsFile(db, 'SELECT 1', 'x.parquet', 'PARQUET');
     expect(executed[0].toUpperCase()).toContain('FORMAT PARQUET');
+  });
+
+  it('exports queries that mention writes, end in a comment or describe a table', async () => {
+    const { db, executed } = makeDb();
+    await exportQueryAsFile(db, "SELECT 'update t' AS action -- why", 'x.csv', 'CSV');
+    // The parenthesis must not end up inside the comment
+    expect(executed[0]).toMatch(/-- why\n\)/);
+    await exportQueryAsFile(db, 'SUMMARIZE t', 'x.csv', 'CSV');
+    expect(executed[1]).toMatch(/COPY \(\s*SELECT \* FROM \(\s*SUMMARIZE t/);
   });
 });
 

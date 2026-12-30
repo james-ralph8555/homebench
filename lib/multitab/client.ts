@@ -9,16 +9,18 @@
 import { 
   SqlRequest, 
   SqlResponse, 
+  StatementPayload,
   StreamQueryOptions, 
   PendingQuery, 
   LeaderConnectionError,
   QueryCancelledError,
   LeaderCrashError
 } from './types';
+import { tableFromArrays, tableFromIPC } from 'apache-arrow';
 import { logger } from '@/lib/logger';
+import { untilAborted, type ScriptOptions } from '@/lib/scriptRunner';
 import type { QueryParameters } from '@/lib/types';
 import { toErrorMessage } from '@/lib/utils';
-// Note: ArrowTable import will be handled at runtime to avoid bundling issues
 
 // =============================================================================
 // CLIENT STATE
@@ -30,6 +32,10 @@ let inflightQueries = new Map<string, PendingQuery>();
 let isReconnecting = false;
 let reconnectAttempts = 0;
 const maxReconnectAttempts = 5;
+/** Requests waiting for a leader to connect to. */
+const connectionWaiters = new Set<() => void>();
+/** How long they wait. A tab has no leader for a moment while another one takes over the database. */
+const CONNECTION_WAIT_MS = 5000;
 
 // =============================================================================
 // CLIENT INITIALIZATION
@@ -74,9 +80,27 @@ async function attemptConnection(): Promise<void> {
       setupPortHandling();
       isReconnecting = false;
       reconnectAttempts = 0;
+      connectionWaiters.forEach((proceed) => proceed());
       resolve();
     });
   });
+}
+
+/** The connection to the leader, as soon as there is one. */
+async function connectedPort(): Promise<MessagePort> {
+  if (!port) {
+    await new Promise<void>((resolve) => {
+      const proceed = () => {
+        clearTimeout(timer);
+        connectionWaiters.delete(proceed);
+        resolve();
+      };
+      const timer = setTimeout(proceed, CONNECTION_WAIT_MS);
+      connectionWaiters.add(proceed);
+    });
+  }
+  if (!port) throw new LeaderConnectionError();
+  return port;
 }
 
 /**
@@ -105,6 +129,9 @@ function setupPortHandling(): void {
         } else if ('rows' in response && response.rows) {
           // JSON rows chunk
           pendingQuery.onChunk?.(response.rows);
+        } else if ('statement' in response && response.statement) {
+          // Finished script statement
+          pendingQuery.onChunk?.(response.statement);
         } else if ('done' in response && response.done) {
           // Query completion
           pendingQuery.resolve(null);
@@ -179,72 +206,84 @@ async function handleConnectionLoss(): Promise<void> {
 // =============================================================================
 
 /**
+ * Send a request to the leader. Resolves once the leader reports it done.
+ */
+async function sendRequest(
+  request: Exclude<SqlRequest, { type: 'cancel' }>,
+  onChunk?: PendingQuery['onChunk'],
+  signal?: AbortSignal
+): Promise<void> {
+  const leader = await (signal ? untilAborted(connectedPort(), signal) : connectedPort());
+  return new Promise<void>((resolve, reject) => {
+    // Track this request
+    const abortController = new AbortController();
+    inflightQueries.set(request.id, { resolve, reject, onChunk, abortController });
+    
+    // Handle abortion
+    abortController.signal.addEventListener('abort', () => {
+      const cancelRequest: SqlRequest = { id: request.id, type: 'cancel' };
+      try {
+        port?.postMessage(cancelRequest);
+      } catch {}
+      
+      inflightQueries.delete(request.id);
+      reject(new QueryCancelledError());
+    });
+    // The leader answers once the script has stopped, after reporting what still finished
+    signal?.addEventListener('abort', () => {
+      port?.postMessage({ id: request.id, type: 'cancel' } satisfies SqlRequest);
+    }, { once: true });
+    
+    try {
+      leader.postMessage(request);
+    } catch (error) {
+      inflightQueries.delete(request.id);
+      reject(new LeaderConnectionError(`Failed to send query to leader: ${toErrorMessage(error)}`));
+    }
+  });
+}
+
+/**
  * Execute a streaming query against the leader
  */
 export function queryStream(options: StreamQueryOptions): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (!port) {
-      reject(new LeaderConnectionError());
-      return;
-    }
-    
-    const queryId = crypto.randomUUID();
-    const abortController = new AbortController();
-    
-    // Handle Arrow streaming
-    const handleArrowChunk = options.onArrowChunk ? (chunk: ArrayBuffer) => {
-      options.onArrowChunk!(chunk);
-    } : undefined;
-    
-    // Handle JSON streaming
-    const handleJsonChunk = options.onJsonChunk ? (rows: any[]) => {
-      options.onJsonChunk!(rows);
-    } : undefined;
-    
-    // Determine chunk handler based on format
-    const onChunk = options.fmt === 'json' ? handleJsonChunk : handleArrowChunk;
-    
-    // Track this query
-    const pendingQuery: PendingQuery = {
-      resolve,
-      reject,
-      onChunk,
-      abortController
-    };
-    
-    inflightQueries.set(queryId, pendingQuery);
-    
-    // Send query request
-    const request: SqlRequest = {
-      id: queryId,
+  return sendRequest(
+    {
+      id: crypto.randomUUID(),
       type: 'sql',
       sql: options.sql,
       args: options.args,
       mode: options.mode ?? 'ro',
       fmt: options.fmt ?? 'arrow',
       chunkRows: options.chunkRows
-    };
-    
-    try {
-      port.postMessage(request);
-    } catch (error) {
-      inflightQueries.delete(queryId);
-      reject(new LeaderConnectionError('Failed to send query to leader'));
-    }
-    
-    // Handle abortion
-    abortController.signal.addEventListener('abort', () => {
-      if (port) {
-        const cancelRequest: SqlRequest = { id: queryId, type: 'cancel' };
-        try {
-          port.postMessage(cancelRequest);
-        } catch {}
-      }
-      
-      inflightQueries.delete(queryId);
-      reject(new QueryCancelledError());
-    });
-  });
+    },
+    options.fmt === 'json' ? options.onJsonChunk : options.onArrowChunk
+  );
+}
+
+/**
+ * Run a script on one of the leader's connections
+ */
+export function executeScript(statements: readonly string[], { mode, signal, onResult }: ScriptOptions): Promise<void> {
+  return sendRequest(
+    { id: crypto.randomUUID(), type: 'script', statements, mode },
+    ({ ipc, duration, truncated }: StatementPayload) => onResult({ table: tableFromIPC(ipc), duration, truncated }),
+    signal
+  );
+}
+
+/**
+ * Let the leader read a file picked in this tab
+ */
+export function registerFile(name: string, file: File): Promise<void> {
+  return sendRequest({ id: crypto.randomUUID(), type: 'register_file', name, file });
+}
+
+/**
+ * Let the leader release a registered file
+ */
+export function dropFile(name: string): Promise<void> {
+  return sendRequest({ id: crypto.randomUUID(), type: 'drop_file', name });
 }
 
 /**
@@ -274,8 +313,6 @@ export async function executeQuery(
   // Handle JSON fallback case
   if (hasJsonFallback && jsonRows.length > 0) {
     // Convert JSON data back to an Arrow Table for compatibility
-    const { tableFromArrays } = await import('apache-arrow');
-    
     if (jsonRows.length === 0) {
       // Return empty table with no columns
       return tableFromArrays({});
@@ -308,9 +345,6 @@ export async function executeQuery(
   if (chunks.length === 0) {
     throw new Error('No data returned from query');
   }
-  
-  // Import Arrow at runtime to avoid bundling issues
-  const { tableFromIPC } = await import('apache-arrow');
   
   if (chunks.length === 1) {
     return tableFromIPC(chunks[0]);
@@ -379,6 +413,11 @@ export function failInflightQueries(error: Error): void {
     query.reject(error);
   }
   inflightQueries.clear();
+}
+
+/** Drop the connection to the leader, because this tab takes its place. */
+export function disconnectClient(): void {
+  port = null;
 }
 
 // =============================================================================

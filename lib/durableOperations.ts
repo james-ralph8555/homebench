@@ -11,6 +11,9 @@ import type {
 } from './types';
 import { toErrorMessage } from './utils';
 import type { MultiTabDatabaseState } from './multitab/types';
+import { writeMutex } from './multitab/leader';
+import { affectedRows, untilAborted, type StatementResult } from './scriptRunner';
+import { isReadStatement } from './sqlText';
 
 /**
  * Multi-tab aware durability operations with streaming support and UI feedback
@@ -189,15 +192,62 @@ export interface StreamingQueryOptions {
 }
 
 /**
+ * Checks that the database accepts writes, attempting recovery once.
+ * Returns the problem to report, or null when writes can go ahead.
+ */
+async function findWriteProblem(manager: DuckDBManager, description: string): Promise<string | null> {
+  logger.debug(`Validating connection health for: ${description}`);
+  const healthCheck = await validateConnectionHealth(manager);
+  
+  if (!healthCheck.canRead) {
+    logger.error(`Connection health check failed - no read access: ${healthCheck.error}`);
+    return `Database connection failed: ${healthCheck.error}`;
+  }
+  
+  if (!healthCheck.canWrite) {
+    logger.warn(`Connection health check failed - no write access: ${healthCheck.error}`);
+    
+    // Attempt recovery before failing
+    const recoverySuccessful = await attemptConnectionRecovery(manager, description);
+    
+    if (!recoverySuccessful) {
+      logger.error(`Connection recovery failed for: ${description}`);
+      return `Write capability corrupted and recovery failed: ${healthCheck.error}. Try refreshing the page.`;
+    }
+    
+    logger.info(`Connection recovery successful for: ${description}`);
+    
+    // Verify recovery was successful with another health check
+    const postRecoveryHealth = await validateConnectionHealth(manager);
+    if (!postRecoveryHealth.canWrite) {
+      logger.error(`Connection still corrupted after recovery: ${postRecoveryHealth.error}`);
+      return `Write capability still corrupted after recovery. Please refresh the page.`;
+    }
+  }
+
+  logger.debug(`Connection health validated for: ${description}`);
+  return null;
+}
+
+/**
  * Executes a write operation through the multi-tab system with automatic durability and UI feedback
  */
 export const executeDurableWrite = async (
   query: string,
   params: QueryParameters = [],
-  options?: WriteOptions & {
-    description?: string;
-    retryAttempts?: number;
-  }
+  options?: WriteOptions
+): Promise<WriteResult> => {
+  // The leader runs its own writes, so it queues with the ones it runs for
+  // other tabs. Otherwise CHECKPOINT fails while another write is running.
+  const isLeader = await DuckDBManager.getInstance().getDatabaseState().then(({ db }) => db !== null, () => false);
+  const write = () => performDurableWrite(query, params, options);
+  return isLeader ? writeMutex(write) : write();
+};
+
+const performDurableWrite = async (
+  query: string,
+  params: QueryParameters,
+  options?: WriteOptions
 ): Promise<WriteResult> => {
   const description = options?.description || 'Write operation';
   const retryAttempts = options?.retryAttempts || 2;
@@ -212,48 +262,10 @@ export const executeDurableWrite = async (
     const manager = DuckDBManager.getInstance();
 
     // PHASE 1: Validate connection health before attempting write operation
-    logger.debug(`Validating connection health for: ${description}`);
-    const healthCheck = await validateConnectionHealth(manager);
-    
-    if (!healthCheck.canRead) {
-      logger.error(`Connection health check failed - no read access: ${healthCheck.error}`);
-      return {
-        success: false,
-        error: `Database connection failed: ${healthCheck.error}`,
-        duration: performance.now() - startTime
-      };
+    const problem = await findWriteProblem(manager, description);
+    if (problem) {
+      return { success: false, error: problem, duration: performance.now() - startTime };
     }
-    
-    if (!healthCheck.canWrite) {
-      logger.warn(`Connection health check failed - no write access: ${healthCheck.error}`);
-      
-      // Attempt recovery before failing
-      const recoverySuccessful = await attemptConnectionRecovery(manager, description);
-      
-      if (!recoverySuccessful) {
-        logger.error(`Connection recovery failed for: ${description}`);
-        return {
-          success: false,
-          error: `Write capability corrupted and recovery failed: ${healthCheck.error}. Try refreshing the page.`,
-          duration: performance.now() - startTime
-        };
-      }
-      
-      logger.info(`Connection recovery successful for: ${description}`);
-      
-      // Verify recovery was successful with another health check
-      const postRecoveryHealth = await validateConnectionHealth(manager);
-      if (!postRecoveryHealth.canWrite) {
-        logger.error(`Connection still corrupted after recovery: ${postRecoveryHealth.error}`);
-        return {
-          success: false,
-          error: `Write capability still corrupted after recovery. Please refresh the page.`,
-          duration: performance.now() - startTime
-        };
-      }
-    }
-
-    logger.debug(`Connection health validated for: ${description}`);
 
     // PHASE 2: Decide whether we are leader (direct DB access) or client (proxy via leader)
     // If we have a direct DB handle, we're the leader; otherwise we're a client
@@ -271,15 +283,16 @@ export const executeDurableWrite = async (
         try {
           // Try to perform the write operation without an explicit transaction first
           // DuckDB WASM may have issues with write mode being lost during explicit transactions
+          let result;
           if (params && params.length > 0) {
             const stmt = await conn.prepare(query);
             try {
-              await stmt.query(...params);
+              result = await stmt.query(...params);
             } finally {
               await stmt.close();
             }
           } else {
-            await conn.query(query);
+            result = await conn.query(query);
           }
 
           // Perform checkpoint to ensure data is written to OPFS
@@ -293,7 +306,7 @@ export const executeDurableWrite = async (
             commitCallback(new Date());
           }
           
-          return { success: true, duration };
+          return { success: true, duration, rowsAffected: affectedRows(result) };
         } catch (error: unknown) {
           lastError = error instanceof Error ? error : new Error(toErrorMessage(error));
           // No rollback needed since we're not using explicit transactions
@@ -342,11 +355,7 @@ export const executeDurableWrite = async (
       // Client path: proxy statements to leader; connection is stable per client
       try {
         // Execute the write operation directly without explicit transaction
-        if (params && params.length > 0) {
-          await manager.executeQuery(query, params, 'rw');
-        } else {
-          await manager.executeQuery(query, [], 'rw');
-        }
+        const result = await manager.executeQuery(query, params, 'rw');
         // Perform checkpoint to ensure data is written to OPFS
         await manager.executeQuery('CHECKPOINT', [], 'rw');
 
@@ -358,7 +367,7 @@ export const executeDurableWrite = async (
           commitCallback(new Date());
         }
         
-        return { success: true, duration };
+        return { success: true, duration, rowsAffected: affectedRows(result) };
       } catch (error: unknown) {
         lastError = error instanceof Error ? error : new Error(toErrorMessage(error));
         // No rollback needed since we're not using explicit transactions
@@ -422,6 +431,52 @@ export const executeDurableWrite = async (
     if (savingCallback) {
       savingCallback(false);
     }
+  }
+};
+
+/**
+ * Runs the statements of a user's script in order on one connection, stopping
+ * at the first failure. Rejects with that statement's error, or with
+ * QueryCancelledError once `signal` aborts; `onResult` has been called for every
+ * statement that finished before that.
+ */
+export const executeScript = async (
+  statements: readonly string[],
+  { signal, onResult }: { signal: AbortSignal; onResult: (result: StatementResult) => void }
+): Promise<void> => {
+  const manager = DuckDBManager.getInstance();
+  if (statements.every(isReadStatement)) {
+    return manager.executeScript(statements, { mode: 'ro', signal, onResult });
+  }
+
+  savingCallback?.(true);
+  try {
+    // Another tab's long write can keep this check waiting
+    const problem = await untilAborted(findWriteProblem(manager, 'SQL script'), signal);
+    if (problem) throw new Error(problem);
+
+    let hasFinishedStatements = false;
+    try {
+      await manager.executeScript(statements, {
+        mode: 'rw',
+        signal,
+        onResult: (result) => {
+          hasFinishedStatements = true;
+          onResult(result);
+        }
+      });
+    } finally {
+      // Statements before a failure are already committed. A checkpoint that
+      // fails loses nothing: the write-ahead log still holds the changes.
+      if (hasFinishedStatements) {
+        await manager.executeQuery('CHECKPOINT', [], 'rw').then(
+          () => commitCallback?.(new Date()),
+          (error: unknown) => logger.warn('Checkpoint after script failed:', error)
+        );
+      }
+    }
+  } finally {
+    savingCallback?.(false);
   }
 };
 
@@ -494,134 +549,6 @@ export const executeStreamingReadQuery = async (
 };
 
 /**
- * Creates a table from a file with user-friendly feedback
- */
-export const createTableFromFile = async (
-  tableName: string,
-  fileName: string,
-  fileExtension: string
-): Promise<WriteResult> => {
-  let query = '';
-  
-  switch (fileExtension.toLowerCase()) {
-    case 'csv':
-      query = `CREATE OR REPLACE TABLE "${tableName}" AS SELECT * FROM read_csv_auto('${fileName}')`;
-      break;
-    case 'parquet':
-      query = `CREATE OR REPLACE TABLE "${tableName}" AS SELECT * FROM read_parquet('${fileName}')`;
-      break;
-    case 'json':
-    case 'jsonl':
-    case 'ndjson':
-      query = `CREATE OR REPLACE TABLE "${tableName}" AS SELECT * FROM read_json_auto('${fileName}', maximum_object_size = 104857600)`;
-      break;
-    case 'xlsx':
-      query = `CREATE OR REPLACE TABLE "${tableName}" AS SELECT * FROM read_xlsx('${fileName}', header=true)`;
-      break;
-    default:
-      throw new Error(`Unsupported file extension: ${fileExtension}`);
-  }
-  
-  return executeDurableWrite(query, [], {
-    description: `Loading ${fileName} into table "${tableName}"`,
-    retryAttempts: 3 // File operations may need more retries
-  });
-};
-
-/**
- * Creates a table from a file with custom column types and graceful error handling
- */
-export const createTableFromFileWithSchema = async (
-  tableName: string,
-  fileName: string,
-  fileExtension: string,
-  columns: Array<{ column_name: string; column_type: string; null?: string; key?: string; default?: string; extra?: string }>,
-  typeOverrides: { columnName: string; newType: string }[] = []
-): Promise<WriteResult & { castWarnings?: string[] }> => {
-  // Import schema generation functions
-  const { generateRobustCustomTableSQL } = await import('./schemaDetection');
-  
-  try {
-    // Convert basic column info to ColumnInfo format
-    const columnInfos = columns.map(col => ({
-      column_name: col.column_name,
-      column_type: col.column_type,
-      null: col.null || 'YES',
-      key: col.key || '',
-      default: col.default || '',
-      extra: col.extra || ''
-    }));
-    
-    const query = generateRobustCustomTableSQL(
-      tableName,
-      fileName,
-      fileExtension,
-      columnInfos,
-      typeOverrides
-    );
-    
-    const result = await executeDurableWrite(query, [], {
-      description: `Loading ${fileName} into table "${tableName}" with custom schema`,
-      retryAttempts: 3
-    });
-    
-    // If successful with custom types, check for any casting warnings
-    if (result.success && typeOverrides.length > 0) {
-      try {
-        // Check if any columns have NULL values that might indicate casting failures
-        const nullCheckQueries = typeOverrides.map(override => 
-          `SELECT COUNT(*) as null_count FROM "${tableName}" WHERE "${override.columnName}" IS NULL`
-        );
-        
-        const castWarnings: string[] = [];
-        
-        for (let i = 0; i < typeOverrides.length; i++) {
-          const override = typeOverrides[i];
-          const nullResult = await executeReadQuery(nullCheckQueries[i]);
-          const nullCount = (nullResult as any)?.toArray()[0]?.null_count || 0;
-          
-          if (nullCount > 0) {
-            castWarnings.push(
-              `Column "${override.columnName}" has ${nullCount} values that could not be cast to ${override.newType}`
-            );
-          }
-        }
-        
-        return {
-          ...result,
-          castWarnings: castWarnings.length > 0 ? castWarnings : undefined
-        };
-      } catch (warningError) {
-        logger.warn('Could not check for casting warnings:', warningError);
-        // Return success even if we can't check warnings
-        return result;
-      }
-    }
-    
-    return result;
-  } catch (error: any) {
-    // If custom schema fails, try fallback to auto-detection
-    logger.warn(`Custom schema failed for ${fileName}, falling back to auto-detection:`, error.message);
-    
-    const fallbackResult = await createTableFromFile(tableName, fileName, fileExtension);
-    
-    if (fallbackResult.success) {
-      return {
-        ...fallbackResult,
-        castWarnings: [`Custom type casting failed, used auto-detected types instead: ${error.message}`]
-      };
-    } else {
-      // Both custom and fallback failed
-      return {
-        success: false,
-        error: `Both custom schema and auto-detection failed. Custom error: ${error.message}. Auto-detection error: ${fallbackResult.error}`,
-        duration: fallbackResult.duration
-      };
-    }
-  }
-};
-
-/**
  * Check for database recovery on startup and notify user
  * This is called after database initialization to detect if DuckDB performed crash recovery
  */
@@ -682,15 +609,6 @@ export async function checkDatabaseRecovery(): Promise<void> {
     }
   } catch (error) {
     logger.warn('Error checking database recovery:', error);
-  }
-}
-
-/**
- * Manually trigger recovery notification (for testing)
- */
-export function triggerRecoveryNotification(message: string, type: 'info' | 'warning' = 'info') {
-  if (recoveryCallback) {
-    recoveryCallback(message, type);
   }
 }
 

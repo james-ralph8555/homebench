@@ -1,435 +1,241 @@
 'use client';
 
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { Table as ArrowTable } from 'apache-arrow';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Table as ArrowTable } from 'apache-arrow';
+import { ChartColumnIcon, LoaderCircle, SquarePen } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { Separator } from '@/components/ui/Separator';
-import PlotlyChart from './PlotlyChart';
-import ChartTypeSelector, { QuickChartButtons } from './ChartTypeSelector';
-import { ChartConfigSidebar } from './ChartConfigSidebar';
-import ChartExportButton from './ChartExportButton';
-import { 
-  ChartConfig, 
-  suggestChartConfig, 
-  PlotlyTransformError 
-} from '@/lib/plotlyTransform';
-import { 
-  ChartPerformanceAnalyzer, 
-  ChartPerformanceAnalysis 
-} from '@/lib/chartPerformanceUtils';
-import { getTables } from '@/lib/duckdbManager';
+import { profileSource, type SourceProfile } from '@/lib/chartData';
+import {
+  buildChartQuery,
+  chartTitle,
+  findMissingField,
+  suggestCharts,
+  withChartType,
+  type ChartColumn,
+  type ChartConfig,
+  type ChartSource,
+} from '@/lib/chartQuery';
 import { executeReadQuery } from '@/lib/durableOperations';
-import { logger } from '@/lib/logger';
+import { buildFigure } from '@/lib/plotlyTransform';
+import type { CatalogTable } from '@/lib/schemaCatalog';
+import { cn, formatRowCount, toErrorMessage } from '@/lib/utils';
+import { ChartConfigSidebar } from './ChartConfigSidebar';
+import { ChartExportButton } from './ChartExportButton';
+import { CHART_ICONS, ChartTypeSelector } from './ChartTypeSelector';
+import { PlotlyChart } from './PlotlyChart';
+
+/** What to chart. Kept by the parent because this component unmounts with its tab. */
+export interface ChartState {
+  source: ChartSource | null;
+  config: ChartConfig | null;
+}
 
 interface VisualizationProps {
-  data?: ArrowTable | null;
-  theme?: 'light' | 'dark';
-  className?: string;
-  useWebGL?: boolean;
-  initialTable?: string;
-  chartRowLimit?: number;
-  persistedState?: {
-    selectedTable?: string;
-    chartConfig?: any;
-    chartType?: string;
-  };
-  onStateChange?: (state: any) => void;
+  state: ChartState;
+  onStateChange: (state: ChartState) => void;
+  tables: readonly CatalogTable[];
+  /** SQL of the most recent query result */
+  latestQuery: string | null;
+  theme: 'light' | 'dark';
+  useWebGL: boolean;
+  /** Most points to draw individually */
+  maxPoints: number;
+  onOpenQuery: (sql: string, label: string) => void;
+  onImportData: () => void;
+}
+
+/** A finished chart query with the settings it was made for */
+interface LoadedChart {
+  sql: string;
+  table: ArrowTable;
+  config: ChartConfig;
+  columns: ChartColumn[];
+}
+
+const NO_COLUMNS: ChartColumn[] = [];
+
+/** Whether every column the settings name still exists, which it may not after switching the source. */
+function fitsColumns({ x, y, series, size }: ChartConfig, columns: readonly ChartColumn[]): boolean {
+  return [x, y, series, size].every((name) => name === undefined || columns.some((column) => column.name === name));
 }
 
 export const Visualization: React.FC<VisualizationProps> = ({
-  data,
-  theme = 'dark',
-  className = '',
-  useWebGL = false,
-  initialTable,
-  chartRowLimit = 10000,
-  persistedState,
+  state,
   onStateChange,
+  tables,
+  latestQuery,
+  theme,
+  useWebGL,
+  maxPoints,
+  onOpenQuery,
+  onImportData,
 }) => {
-  const [chartConfig, setChartConfig] = useState<ChartConfig>(
-    persistedState?.chartConfig || {
-      type: 'scatter',
-      title: 'Query Results',
-      showLegend: true,
-      useWebGL: useWebGL,
-    }
-  );
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
-  const [chartError, setChartError] = useState<PlotlyTransformError | null>(null);
-  const [isChartReady, setIsChartReady] = useState<boolean>(false);
-  const [performanceAnalysis, setPerformanceAnalysis] = useState<ChartPerformanceAnalysis | null>(null);
-  const chartRef = React.useRef<any>(null);
-  const [tables, setTables] = useState<string[]>([]);
-  const [selectedTable, setSelectedTable] = useState<string | undefined>(
-    persistedState?.selectedTable || initialTable
-  );
-  const [tableData, setTableData] = useState<ArrowTable | null>(null);
-  const [isDataLimited, setIsDataLimited] = useState<boolean>(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [profile, setProfile] = useState<{ source: ChartSource; value: SourceProfile } | null>(null);
+  const [chart, setChart] = useState<LoadedChart | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const chartData = tableData || data;
+  const { source: chosenSource, config: chosenConfig } = state;
+  const source = useMemo<ChartSource | null>(() => {
+    if (chosenSource && (chosenSource.kind === 'query' || tables.some(({ name }) => name === chosenSource.name))) return chosenSource;
+    if (latestQuery !== null) return { kind: 'query', sql: latestQuery };
+    return tables.length > 0 ? { kind: 'table', name: tables[0].name } : null;
+  }, [chosenSource, tables, latestQuery]);
+
+  // `tables` changes when the schema was reloaded, so this also notices new data
+  useEffect(() => {
+    if (!source) return;
+    let isCurrent = true;
+    setError(null);
+    profileSource(source).then(
+      (value) => { if (isCurrent) setProfile({ source, value }); },
+      (e: unknown) => { if (isCurrent) setError(toErrorMessage(e)); }
+    );
+    return () => { isCurrent = false; };
+  }, [source, tables]);
+
+  const isProfiled = profile !== null && profile.source === source;
+  const columns = isProfiled ? profile.value.columns : NO_COLUMNS;
+  const suggestions = useMemo(() => (columns.length > 0 ? suggestCharts(columns) : []), [columns]);
+  const isChosenConfigUsable = chosenConfig !== null && columns.length > 0 && fitsColumns(chosenConfig, columns);
+  const config = isChosenConfigUsable ? chosenConfig : suggestions[0] ?? null;
+  const missingField = config && findMissingField(config, columns);
+
+  // Appearance settings are not part of the SQL, so changing them queries nothing
+  const sql = useMemo(
+    () => (source && config && !missingField ? buildChartQuery(source, config, columns, maxPoints) : null),
+    [source, config, missingField, columns, maxPoints]
+  );
+  const settings = useRef({ config, columns });
+  useEffect(() => {
+    settings.current = { config, columns };
+  }, [config, columns]);
 
   useEffect(() => {
-    const fetchTables = async () => {
-      try {
-        const tableList = await getTables();
-        setTables(tableList);
-        if (tableList.length > 0 && !selectedTable) {
-          setSelectedTable(tableList[0]);
-        }
-      } catch (error) {
-        logger.error('Failed to fetch tables:', error);
-      }
-    };
-    fetchTables();
-  }, [selectedTable]);
+    const { config: queriedConfig, columns: queriedColumns } = settings.current;
+    if (!sql || !queriedConfig) return;
+    let isCurrent = true;
+    setError(null);
+    executeReadQuery(sql).then(
+      (table) => { if (isCurrent) setChart({ sql, table: table as ArrowTable, config: queriedConfig, columns: queriedColumns }); },
+      (e: unknown) => { if (isCurrent) setError(toErrorMessage(e)); }
+    );
+    return () => { isCurrent = false; };
+  }, [sql, tables]);
 
-  useEffect(() => {
-    if (selectedTable) {
-      const fetchTableData = async () => {
-        try {
-          // First get the total count to check if data is limited
-          const countResult = await executeReadQuery(`SELECT COUNT(*) as total_count FROM "${selectedTable}"`);
-          const totalRows = (countResult as any).get(0)?.total_count || 0;
-          
-          const result = await executeReadQuery(`SELECT * FROM "${selectedTable}" LIMIT ${chartRowLimit}`);
-          setTableData(result as ArrowTable);
-          setIsDataLimited(totalRows > chartRowLimit);
-        } catch (error) {
-          logger.error(`Failed to fetch data for table ${selectedTable}:`, error);
-          setChartError(new PlotlyTransformError(`Failed to load data for table: ${selectedTable}`, 'INVALID_DATA'));
-          setTableData(null);
-          setIsDataLimited(false);
-        }
-      };
-      fetchTableData();
-    }
-  }, [selectedTable, chartRowLimit]);
-
-  React.useEffect(() => {
-    setChartConfig(prev => ({ ...prev, useWebGL }));
-  }, [useWebGL]);
-
-  // Persist state changes
-  React.useEffect(() => {
-    if (onStateChange) {
-      onStateChange({
-        selectedTable,
-        chartConfig,
-        chartType: chartConfig.type
-      });
-    }
-  }, [selectedTable, chartConfig, onStateChange]);
-
-  const availableColumns = useMemo(() => {
-    return chartData ? chartData.schema.fields.map(field => field.name) : [];
-  }, [chartData]);
-
-  const chartSuggestions = useMemo(() => {
-    return chartData ? suggestChartConfig(chartData) : [];
-  }, [chartData]);
-
-  React.useEffect(() => {
-    if (chartData && chartSuggestions.length > 0 && !chartConfig.xColumn) {
-      const firstSuggestion = chartSuggestions[0];
-      const optimizedConfig = ChartPerformanceAnalyzer.optimizeChartConfig(chartData, firstSuggestion);
-      
-      setChartConfig(prev => ({
-        ...prev,
-        ...optimizedConfig,
-        title: optimizedConfig.title || `Chart of ${chartData.numRows.toLocaleString()} rows`
-      }));
-    }
-  }, [chartData, chartSuggestions, chartConfig.xColumn]);
-
-  React.useEffect(() => {
-    if (chartData && chartData.numRows > 0 && chartConfig.xColumn) {
-      const analysis = ChartPerformanceAnalyzer.analyzePerformance(chartData, chartConfig);
-      setPerformanceAnalysis(analysis);
-    } else {
-      setPerformanceAnalysis(null);
-    }
-  }, [chartData, chartConfig]);
-
-  const handleChartTypeChange = useCallback((type: ChartConfig['type']) => {
-    const suggestion = chartSuggestions.find(s => s.type === type);
-    
-    if (suggestion) {
-      setChartConfig({
-        ...chartConfig,
-        ...suggestion
-      });
-    } else {
-      setChartConfig({
-        ...chartConfig,
-        type,
-        xColumn: type === 'histogram' && availableColumns.length > 0 ? availableColumns[0] : chartConfig.xColumn,
-        yColumn: type === 'histogram' ? undefined : chartConfig.yColumn
-      });
-    }
-    setChartError(null);
-  }, [chartConfig, chartSuggestions, availableColumns]);
-
-  const handleConfigChange = useCallback((newConfig: ChartConfig) => {
-    setChartConfig(newConfig);
-    setChartError(null);
-  }, []);
-
-  const handleChartError = useCallback((error: PlotlyTransformError) => {
-    setChartError(error);
-    setIsChartReady(false);
-  }, []);
-
-  const handleChartReady = useCallback(() => {
-    setChartError(null);
-    setIsChartReady(true);
-  }, []);
-
-  const applyQuickSuggestion = useCallback((suggestion: ChartConfig) => {
-    setChartConfig({
-      ...chartConfig,
-      ...suggestion
+  // Until the next result arrives, keep drawing the last one with its own settings
+  const isUpToDate = chart !== null && chart.sql === sql;
+  const figure = useMemo(() => {
+    if (!chart || chart.table.numRows === 0) return null;
+    return buildFigure({
+      table: chart.table,
+      config: isUpToDate && config ? config : chart.config,
+      columns: isUpToDate ? columns : chart.columns,
+      theme,
+      useWebGL,
     });
-    setChartError(null);
-  }, [chartConfig]);
+  }, [chart, isUpToDate, config, columns, theme, useWebGL]);
 
-  if (!chartData || chartData.numRows === 0) {
+  if (!source) {
     return (
-      <div className={`${className}`}>
-        <div className="bg-background border border-gray-200 dark:border-gray-700 rounded-lg p-8">
-          <div className="text-center text-gray-500 dark:text-gray-400">
-            <div className="mb-4">
-              <svg className="h-12 w-12 mx-auto" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
-                  d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-              </svg>
-            </div>
-            <h3 className="text-lg font-semibold mb-2">No Data to Visualize</h3>
-            <p>Run a SQL query or select a table to generate charts.</p>
-          </div>
+      <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed py-20 text-center">
+        <ChartColumnIcon className="h-8 w-8 text-muted-foreground" />
+        <div>
+          <h3 className="font-semibold">Nothing to chart yet</h3>
+          <p className="text-sm text-muted-foreground">Import some data, or run a query and choose Chart above its results.</p>
         </div>
+        <Button variant="secondary" onClick={onImportData}>Import data</Button>
       </div>
     );
   }
 
+  const changeConfig = (next: ChartConfig) => onStateChange({ source, config: next });
+  const isLoading = !error && !missingField && !isUpToDate;
+  const title = config ? config.title || chartTitle(config) : '';
+
   return (
-    <div className={`${className}`}>
-      {/* Mobile: Chart config inline on top */}
-      <div className="block lg:hidden mb-6">
-        <ChartConfigSidebar 
-          isCollapsed={false} 
-          onCollapseToggle={() => {}} 
-          config={chartConfig}
-          onConfigChange={handleConfigChange}
-          data={chartData}
-          tables={tables}
-          selectedTable={selectedTable}
-          onTableSelect={setSelectedTable}
-          isMobile={true}
-        />
-      </div>
-      
-      <div className="flex">
-        <div className="flex-grow space-y-6 px-6">
-          <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between space-y-4 sm:space-y-0">
-              <div>
-                <h3 className="text-lg font-semibold">Data Visualization</h3>
-                <p className="text-sm text-gray-600 dark:text-gray-400">
-                  {isDataLimited ? 
-                    `First ${chartData.numRows.toLocaleString()} rows × ${availableColumns.length} columns` :
-                    `${chartData.numRows.toLocaleString()} rows × ${availableColumns.length} columns`
-                  }
-                </p>
-              </div>
-              
-              <div className="flex items-center space-x-2">
-                <ChartExportButton
-                  plotRef={chartRef}
-                  data={chartData}
-                  config={chartConfig}
-                  disabled={!isChartReady || !chartData}
-                />
-              </div>
-            </div>
-
-            <QuickChartButtons
-              onTypeChange={handleChartTypeChange}
-              availableColumns={availableColumns}
-              disabled={!chartData}
-            />
-
-            <Separator />
-
-            {chartSuggestions.length > 0 && (
-              <div className="space-y-2">
-                <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  Suggested Charts:
-                </h4>
-                <div className="flex flex-wrap gap-2">
-                  {chartSuggestions.slice(0, 4).map((suggestion, index) => (
-                    <Button
-                      key={`${suggestion.type}-${index}`}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => applyQuickSuggestion(suggestion)}
-                      className="text-xs"
-                    >
-                      {suggestion.title}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {chartError && (
-            <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-              <div className="flex items-start space-x-3">
-                <svg className="w-5 h-5 text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" 
-                     fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
-                    d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <div>
-                  <h4 className="text-sm font-semibold text-blue-800 dark:text-blue-200">
-                    Select X and Y Columns
-                  </h4>
-                  <p className="text-sm text-blue-600 dark:text-blue-300 mt-1">
-                    Choose columns from the chart configuration panel to create your visualization.
-                  </p>
-                  {chartError.type === 'INVALID_DATA' && (
-                    <p className="text-xs text-blue-500 dark:text-blue-400 mt-2">
-                      Try selecting different columns or chart type from the configuration sidebar.
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {performanceAnalysis && performanceAnalysis.recommendations.length > 0 && (
-            <div className="space-y-3">
-              {performanceAnalysis.recommendations
-                .filter(rec => rec.type === 'error')
-                .map((rec, index) => (
-                  <div key={`error-${index}`} className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
-                    <div className="flex items-start space-x-3">
-                      <svg className="w-5 h-5 text-red-600 dark:text-red-400 mt-0.5 flex-shrink-0" 
-                           fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
-                          d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.732 16.5c-.77.833.192 2.5 1.732 2.5z" />
-                      </svg>
-                      <div>
-                        <h4 className="text-sm font-semibold text-red-800 dark:text-red-200">Performance Issue</h4>
-                        <p className="text-sm text-red-600 dark:text-red-300 mt-1">{rec.message}</p>
-                        {rec.action && (
-                          <p className="text-xs text-red-500 dark:text-red-400 mt-2">
-                            <strong>Recommended action:</strong> {rec.action}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-
-              {performanceAnalysis.recommendations
-                .filter(rec => rec.type === 'warning')
-                .map((rec, index) => (
-                  <div key={`warning-${index}`} className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
-                    <div className="flex items-start space-x-3">
-                      <svg className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0" 
-                           fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
-                          d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.732 16.5c-.77.833.192 2.5 1.732 2.5z" />
-                      </svg>
-                      <div>
-                        <h4 className="text-sm font-semibold text-amber-800 dark:text-amber-200">Performance Warning</h4>
-                        <p className="text-sm text-amber-600 dark:text-amber-300 mt-1">{rec.message}</p>
-                        {rec.action && (
-                          <p className="text-xs text-amber-500 dark:text-amber-400 mt-2">
-                            <strong>Suggestion:</strong> {rec.action}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-
-              {performanceAnalysis.recommendations
-                .filter(rec => rec.type === 'recommendation')
-                .slice(0, 2) // Limit to avoid UI clutter
-                .map((rec, index) => (
-                  <div key={`recommendation-${index}`} className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-                    <div className="flex items-start space-x-3">
-                      <svg className="w-5 h-5 text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" 
-                           fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
-                          d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                      <div>
-                        <h4 className="text-sm font-semibold text-blue-800 dark:text-blue-200">Performance Tip</h4>
-                        <p className="text-sm text-blue-600 dark:text-blue-300 mt-1">{rec.message}</p>
-                        {rec.action && (
-                          <p className="text-xs text-blue-500 dark:text-blue-400 mt-2">
-                            <strong>Tip:</strong> {rec.action}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-            </div>
-          )}
-
-          <PlotlyChart
-            ref={chartRef}
-            data={chartData}
-            config={chartConfig}
-            theme={theme}
-            onError={handleChartError}
-            onChartReady={handleChartReady}
-          />
-
-          <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-3 text-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <strong>Chart:</strong> {chartConfig.type}
-                {chartConfig.xColumn && (
-                  <>
-                    {' • '}
-                    <strong>X:</strong> {chartConfig.xColumn}
-                  </>
-                )}
-                {chartConfig.yColumn && (
-                  <>
-                    {' • '}
-                    <strong>Y:</strong> {chartConfig.yColumn}
-                  </>
-                )}
-              </div>
-              {chartConfig.useWebGL && (
-                <span className="text-green-600 dark:text-green-400 text-xs">
-                  WebGL Enabled
-                </span>
-              )}
-            </div>
-          </div>
+    <div className={cn('grid items-start gap-4', isSidebarCollapsed ? 'lg:grid-cols-[minmax(0,1fr)_2.25rem]' : 'lg:grid-cols-[minmax(0,1fr)_19rem]')}>
+      <div className="min-w-0 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          {config && <ChartTypeSelector value={config.type} onChange={(type) => changeConfig(withChartType(config, type, columns))} />}
+          <ChartExportButton chart={isUpToDate && figure && config ? { figure, table: chart.table, config, title, theme } : null} />
         </div>
-      
-        {/* Desktop: Chart config sidebar on right */}
-        <div className="hidden lg:block">
-          <ChartConfigSidebar 
-            isCollapsed={isSidebarCollapsed} 
-            onCollapseToggle={() => setIsSidebarCollapsed(!isSidebarCollapsed)} 
-            config={chartConfig}
-            onConfigChange={handleConfigChange}
-            data={chartData}
-            tables={tables}
-            selectedTable={selectedTable}
-            onTableSelect={setSelectedTable}
-          />
+
+        {suggestions.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-muted-foreground">Suggestions</span>
+            {suggestions.map((suggestion) => {
+              const Icon = CHART_ICONS[suggestion.type];
+              return (
+                <Button
+                  key={suggestion.type}
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 font-normal"
+                  onClick={() => changeConfig(suggestion)}
+                >
+                  <Icon className="h-3.5 w-3.5 text-muted-foreground" /> {chartTitle(suggestion)}
+                </Button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="relative rounded-lg border p-2">
+          {isLoading && <LoaderCircle className="absolute right-3 top-3 z-10 h-4 w-4 animate-spin text-muted-foreground" aria-label="Loading chart" />}
+          {error ? (
+            <div role="alert" className="p-4">
+              <h4 className="text-sm font-semibold text-red-800 dark:text-red-200">This chart could not be made</h4>
+              <pre className="mt-1 whitespace-pre-wrap font-mono text-xs text-red-700 dark:text-red-300">{error}</pre>
+            </div>
+          ) : missingField ? (
+            <p className="py-24 text-center text-sm text-muted-foreground">
+              Choose a column for <span className="font-medium text-foreground">{missingField.label}</span> in the chart settings.
+            </p>
+          ) : figure ? (
+            <div className={cn('transition-opacity', isLoading && 'opacity-50')}>
+              <PlotlyChart figure={figure} />
+            </div>
+          ) : (
+            <p className="py-24 text-center text-sm text-muted-foreground">
+              {isLoading ? 'Preparing chart…' : profile?.value.rowCount ? 'There are no values this chart can show.' : 'The source has no rows to chart.'}
+            </p>
+          )}
         </div>
+
+        <div className="space-y-1 text-xs text-muted-foreground">
+          {figure?.notes.map((note) => <p key={note}>{note}</p>)}
+          {isProfiled && (
+            <p data-testid="chart-source-size">
+              Based on {formatRowCount(profile.value.rowCount)} of {source.kind === 'table' ? source.name : 'the query result'}
+            </p>
+          )}
+        </div>
+
+        {sql && (
+          <details className="rounded-lg border text-sm">
+            <summary className="cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground">SQL behind this chart</summary>
+            <div className="space-y-2 border-t p-3">
+              <pre className="max-h-72 overflow-auto font-mono text-xs">{sql}</pre>
+              <Button variant="outline" size="sm" onClick={() => onOpenQuery(sql, title)}>
+                <SquarePen className="h-3.5 w-3.5" /> Open in editor
+              </Button>
+            </div>
+          </details>
+        )}
       </div>
+
+      <ChartConfigSidebar
+        source={source}
+        onSourceChange={(next) => onStateChange({ source: next, config })}
+        tables={tables}
+        latestQuery={latestQuery}
+        config={config}
+        columns={columns}
+        onConfigChange={changeConfig}
+        isCollapsed={isSidebarCollapsed}
+        onCollapseToggle={() => setIsSidebarCollapsed((collapsed) => !collapsed)}
+      />
     </div>
   );
 };

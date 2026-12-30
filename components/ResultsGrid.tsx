@@ -1,198 +1,127 @@
 'use client';
 
-import React, { useMemo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { useMemo } from 'react';
 import { AgGridReact } from 'ag-grid-react';
-import { ColDef, GridOptions } from 'ag-grid-community';
-import { Table as ArrowTable } from 'apache-arrow';
+import type { ColDef } from 'ag-grid-community';
+import type { Table as ArrowTable, Vector } from 'apache-arrow';
 import 'ag-grid-community/styles/ag-grid.css';
-import 'ag-grid-community/styles/ag-theme-alpine.css';
 import 'ag-grid-community/styles/ag-theme-quartz.css';
-import { ResultOptimizer, MemoryManager } from '@/lib/performanceUtils';
-import { ChartIcon } from './icons';
+import { cellValue, formatCell, isNumericType } from '@/lib/arrowValues';
+import { ResultOptimizer } from '@/lib/performanceUtils';
+import { cn } from '@/lib/utils';
 
 interface ResultsGridProps {
   data: ArrowTable;
-  className?: string;
   theme?: 'light' | 'dark';
 }
 
-export const ResultsGrid: React.FC<ResultsGridProps> = ({ data, className = '', theme = 'dark' }) => {
-  // Hard safety cap to keep UI responsive
-  const MAX_DISPLAY_ROWS = 100_000;
-  const BATCH_SIZE = 2_000;
+/** Rows only carry their index; cells are read from the Arrow columns when they are shown. */
+interface GridRow {
+  index: number;
+}
 
-  // Memoize number formatter to prevent recreation on every render
-  const numberFormatter = useCallback((params: any) => {
-    if (params.value === null || params.value === undefined) return '';
-    return typeof params.value === 'number' ? params.value.toFixed(2) : params.value;
-  }, []);
+const MAX_AUTO_HEIGHT_ROWS = 12;
 
-  // Columns are cheap to compute
-  const columnDefs: ColDef[] = useMemo(() => {
-    if (!data || data.numRows === 0) return [];
-    return data.schema.fields.map(field => {
-      const isNumericType = field.type.toString().includes('float') ||
-        field.type.toString().includes('double') ||
-        field.type.toString().includes('int');
-      return {
-        headerName: field.name,
-        field: field.name,
-        sortable: true,
-        filter: isNumericType ? 'agNumberColumnFilter' : 'agTextColumnFilter',
-        resizable: true,
-        ...(field.type.toString().includes('float') || field.type.toString().includes('double') ? {
-          valueFormatter: numberFormatter,
-          type: 'numericColumn'
-        } : {}),
-        enableRowGroup: false,
-        enablePivot: false,
-      } as ColDef;
-    });
-  }, [data, numberFormatter]);
+const DEFAULT_COLUMN: ColDef<GridRow> = {
+  flex: 1,
+  sortable: true,
+  resizable: true,
+  suppressMovable: true,
+  cellDataType: false,
+};
 
-  // Incremental row conversion to keep UI fluid
-  const [rowData, setRowData] = useState<any[]>([]);
-  const [isBuilding, setIsBuilding] = useState(false);
-  const [displayMax, setDisplayMax] = useState(0);
-  const iteratorRef = useRef<Iterator<any> | null>(null);
-  const processedRef = useRef(0);
+const ROW_NUMBER_COLUMN: ColDef<GridRow> = {
+  colId: 'row-number',
+  headerName: '#',
+  valueGetter: ({ node }) => (node?.rowIndex ?? 0) + 1,
+  cellClass: 'ag-right-aligned-cell text-muted-foreground',
+  type: 'rightAligned',
+  pinned: 'left',
+  flex: 0,
+  width: 72,
+  minWidth: 56,
+  sortable: false,
+};
 
-  const rowCount = data?.numRows ?? 0;
+// Makes the AG Grid theme follow the app's design tokens
+const GRID_VARIABLES = {
+  '--ag-background-color': 'hsl(var(--background))',
+  '--ag-foreground-color': 'hsl(var(--foreground))',
+  '--ag-header-background-color': 'hsl(var(--muted))',
+  '--ag-odd-row-background-color': 'hsl(var(--background))',
+  '--ag-row-hover-color': 'hsl(var(--accent) / 0.6)',
+  '--ag-border-color': 'hsl(var(--border))',
+  '--ag-wrapper-border-radius': 'calc(var(--radius) - 2px)',
+  '--ag-font-family': 'inherit',
+  '--ag-font-size': '13px',
+  '--ag-grid-size': '5px',
+  '--ag-row-height': '30px',
+  '--ag-header-height': '34px',
+} as React.CSSProperties;
 
-  useEffect(() => {
-    if (!data || rowCount === 0) {
-      setRowData([]);
-      setIsBuilding(false);
-      setDisplayMax(0);
-      iteratorRef.current = null;
-      processedRef.current = 0;
-      return;
-    }
-
-    // Reset state when new data arrives
-    setRowData([]);
-    setIsBuilding(true);
-    processedRef.current = 0;
-    const maxRows = Math.min(rowCount, MAX_DISPLAY_ROWS);
-    setDisplayMax(maxRows);
-
-    // Lazy iterator over rows prevents building all at once
-    const iter = (data as any)[Symbol.iterator]?.();
-    iteratorRef.current = iter || null;
-
-    let cancelled = false;
-    const processBatch = () => {
-      if (cancelled) return;
-      const nextRows: any[] = [];
-      let i = 0;
-      while (i < BATCH_SIZE && processedRef.current < maxRows) {
-        const it = iteratorRef.current?.next?.();
-        if (!it || it.done) break;
-        const row = it.value;
-        nextRows.push(typeof row?.toJSON === 'function' ? row.toJSON() : row);
-        i++;
-        processedRef.current++;
-      }
-      if (nextRows.length) {
-        setRowData(prev => (prev.length ? prev.concat(nextRows) : nextRows));
-      }
-      if (processedRef.current < maxRows) {
-        // Yield to the main thread
-        setTimeout(processBatch, 0);
-      } else {
-        setIsBuilding(false);
-      }
-    };
-
-    // Kick off incremental processing
-    setTimeout(processBatch, 0);
-
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, rowCount]);
-
-  // Calculate optimal performance settings
-  const performanceConfig = useMemo(() => {
-    const optimalPageSize = ResultOptimizer.getOptimalPageSize(rowCount, columnDefs.length);
-    const shouldVirtualize = ResultOptimizer.shouldVirtualize(rowCount, columnDefs.length);
-    const shouldWarnMemory = MemoryManager.shouldWarnAboutMemory(rowCount, columnDefs.length);
-    
-    return {
-      pageSize: optimalPageSize,
-      virtualize: shouldVirtualize,
-      warnMemory: shouldWarnMemory,
-      estimatedMemory: MemoryManager.estimateTableMemory(rowCount, columnDefs.length)
-    };
-  }, [rowCount, columnDefs.length]);
-
-  // Memoize grid options for performance
-  const gridOptions = useMemo<GridOptions>(() => ({
-    columnDefs,
-    rowData,
-    rowSelection: 'multiple',
-    animateRows: false, // Disable animations for better performance
-    pagination: true,
-    paginationPageSize: performanceConfig.pageSize,
-    suppressRowClickSelection: true, // Improve click performance
-    suppressCellFocus: true, // Improve navigation performance
-    suppressColumnVirtualisation: !performanceConfig.virtualize,
-    suppressRowVirtualisation: !performanceConfig.virtualize,
-    rowBuffer: performanceConfig.virtualize ? 20 : 10,
-    defaultColDef: {
-      minWidth: performanceConfig.virtualize ? 120 : 100,
-      flex: 1,
-      sortable: true,
-      resizable: true,
-      suppressMenu: false,
-      suppressMovable: true,
-    },
-    // Performance optimizations for large datasets
-    ...(rowCount > 10000 ? {
-      rowModelType: 'clientSide',
-      cacheBlockSize: performanceConfig.pageSize,
-      maxConcurrentDatasourceRequests: 2,
-      purgeClosedRowNodes: true,
-      maxBlocksInCache: 10,
-    } : {}),
-  }), [columnDefs, rowData, rowCount, performanceConfig]);
-
-  // Handle empty data after all hooks
-  if (!data || data.numRows === 0) {
-    return (
-      <div className={`stable-container ${className}`}>
-        <div className="mb-2 text-xs text-gray-500 dark:text-gray-400">No results • Waiting for query…</div>
-        <div className="flex items-center justify-center border border-gray-300 dark:border-gray-600 rounded-lg" style={{ height: 500 }}>
-          <div className="text-center text-gray-500 dark:text-gray-400">
-            <div className="mb-2 text-gray-400 flex justify-center">
-              <ChartIcon />
-            </div>
-            <p>No data to display</p>
-            <p className="text-sm">Run a query to see results here</p>
-          </div>
-        </div>
-      </div>
-    );
+/** Room for the header and the values of the first rows; only long text gets cut off. */
+function minWidthFor(name: string, column: Vector): number {
+  let characters = name.length + 4; // the filter button
+  for (let row = 0; row < Math.min(column.length, 50); row++) {
+    characters = Math.max(characters, formatCell(column, row)?.length ?? 0);
   }
+  return Math.min(Math.max(24 + characters * 7.5, 90), 240);
+}
+
+/**
+ * Shows one result for its whole lifetime: give it a new `key` for another one.
+ * AG Grid swaps columns before rows, so a reused grid would read the new
+ * columns at the old rows, and carry filters over to unrelated columns.
+ */
+export const ResultsGrid: React.FC<ResultsGridProps> = ({ data, theme = 'dark' }) => {
+  const columnDefs = useMemo<ColDef<GridRow>[]>(() => [
+    ROW_NUMBER_COLUMN,
+    ...data.schema.fields.map((field, position): ColDef<GridRow> => {
+      const column = data.getChildAt(position)!;
+      const isNumeric = isNumericType(field.type);
+      return {
+        // Joins can return the same column name twice, so the position identifies the column
+        colId: String(position),
+        headerName: field.name,
+        headerTooltip: field.name,
+        minWidth: minWidthFor(field.name, column),
+        type: isNumeric ? 'rightAligned' : undefined,
+        filter: isNumeric ? 'agNumberColumnFilter' : 'agTextColumnFilter',
+        valueGetter: ({ data: row }) => (row ? cellValue(column, row.index) : null),
+        valueFormatter: ({ data: row }) => (row ? formatCell(column, row.index) ?? 'NULL' : ''),
+        tooltipValueGetter: ({ value }) => (typeof value === 'string' && value.length > 28 ? value : null),
+        cellClass: ({ value }) => cn(isNumeric && 'ag-right-aligned-cell', value === null && 'italic text-muted-foreground'),
+      };
+    }),
+  ], [data]);
+
+  const rowData = useMemo<GridRow[]>(() => Array.from({ length: data.numRows }, (_, index) => ({ index })), [data]);
+
+  const pageSize = ResultOptimizer.getOptimalPageSize(data.numRows, columnDefs.length);
+  const fitsContent = data.numRows <= MAX_AUTO_HEIGHT_ROWS;
 
   return (
-    <div className={`stable-container ${className}`}>
-      {isBuilding && (
-        <div className="mb-2 text-xs text-gray-500 dark:text-gray-400">
-          Preparing rows… {rowData.length.toLocaleString()}/{displayMax.toLocaleString()}
-        </div>
+    <div
+      className={cn(
+        theme === 'dark' ? 'ag-theme-quartz-dark' : 'ag-theme-quartz',
+        // By default a grid with a few rows is padded to 150px
+        data.numRows > 0 && '[&_.ag-center-cols-container]:!min-h-0 [&_.ag-center-cols-viewport]:!min-h-0'
       )}
-      <div className={theme === 'dark' ? 'ag-theme-quartz-dark' : 'ag-theme-alpine'} style={{ height: 500, width: '100%' }}>
-        <AgGridReact {...gridOptions} />
-      </div>
-      <div className="mt-2 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-        <span>
-          {Math.min(rowCount, displayMax || rowCount).toLocaleString()} {displayMax && displayMax < rowCount ? 'of ' : ''}
-          {displayMax && displayMax < rowCount ? rowCount.toLocaleString() + ' ' : ''}
-          rows × {columnDefs.length} columns
-          {displayMax && displayMax < rowCount ? ' • showing first ' + displayMax.toLocaleString() : ''}
-        </span>
-        <span>Est. memory: {MemoryManager.formatMemorySize(performanceConfig.estimatedMemory)}</span>
-      </div>
+      style={{ ...GRID_VARIABLES, height: fitsContent ? undefined : 500 }}
+    >
+      <AgGridReact<GridRow>
+        columnDefs={columnDefs}
+        rowData={rowData}
+        defaultColDef={DEFAULT_COLUMN}
+        domLayout={fitsContent ? 'autoHeight' : 'normal'}
+        pagination={data.numRows > pageSize}
+        paginationPageSize={pageSize}
+        paginationPageSizeSelector={[25, 50, 100, 500]}
+        animateRows={false}
+        enableCellTextSelection
+        suppressCellFocus
+        tooltipShowDelay={500}
+      />
     </div>
   );
 };

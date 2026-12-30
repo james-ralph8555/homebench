@@ -87,7 +87,7 @@ export async function wipeOpfsData(): Promise<void> {
 }
 
 // Delete every OPFS entry. Callers must close the database first.
-export async function deleteOpfsEntries(): Promise<void> {
+async function deleteOpfsEntries(): Promise<void> {
   const opfsRoot = await navigator.storage.getDirectory();
   
   // List all files and directories
@@ -115,6 +115,21 @@ export async function deleteOpfsEntries(): Promise<void> {
   }
   
   logger.info(`OPFS wiped successfully (${deletedCount}/${itemsToDelete.length} items deleted)`);
+}
+
+/** Delete a file of a closed database. The browser refuses until the terminated worker has let go of it. */
+export async function deleteOpfsFile(name: string): Promise<void> {
+  const opfsRoot = await navigator.storage.getDirectory();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await opfsRoot.removeEntry(name);
+      return;
+    } catch (error) {
+      const isInUse = error instanceof DOMException && error.name === 'NoModificationAllowedError';
+      if (!isInUse || attempt === 20) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
 
 // List all files in OPFS

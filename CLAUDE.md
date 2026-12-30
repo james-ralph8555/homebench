@@ -55,14 +55,14 @@ npm run test:watch    # Run tests in watch mode
 ```
 
 ## Core Features (Implemented)
-1. **File Upload**: Register CSV/Parquet/JSON files with DuckDB virtual filesystem
-2. **SQL Editor**: CodeMirror-based editor with SQL syntax highlighting and performance hints
-3. **Query Execution**: Execute SQL against loaded datasets with automatic optimization
+1. **Data Import**: Files, URLs, pasted text and DuckDB databases become tables; importing the same source again replaces its table, which is recognized by its comment (`COMMENT ON TABLE`)
+2. **SQL Editor**: CodeMirror-based editor with query tabs, live autocomplete, formatting and error positions
+3. **Query Execution**: Multi-statement scripts on one connection, with results per statement and cancellation
 4. **Results Display**: AG Grid with virtualization for high-performance data visualization
 5. **Data Export**: Export query results in various formats (CSV, Parquet, JSON)
 6. **Session Persistence**: Full database snapshot saved to OPFS (includes uploaded data)
-7. **Performance Monitoring**: Real-time performance metrics and query optimization
-8. **Schema Explorer**: Interactive database schema browser with caching
+7. **Visualization**: Plotly charts of tables and query results, aggregated in DuckDB
+8. **Schema Explorer**: Searchable database schema browser with actions per table
 
 ## Key Implementation Notes
 
@@ -72,19 +72,17 @@ npm run test:watch    # Run tests in watch mode
 - Configure Next.js webpack for WebAssembly support
 
 ### Reliability & Durability Features
-- **Native WAL Integration**: Uses DuckDB's built-in write-ahead logging for automatic crash recovery
+- **Native WAL Integration**: Uses DuckDB's built-in write-ahead logging for automatic crash recovery. `lib/duckdb.worker.ts` empties the log after checkpoints, which DuckDB-WASM fails to do in OPFS; always start DuckDB through it
 - **Real-time UI Feedback**: All write operations show saving indicators with success/error notifications
 - **Retry Logic**: Automatic retry with exponential backoff for transient database lock errors
 - **Recovery Notifications**: Users are informed when previous sessions are restored after crashes
-- **Consistent Write Pattern**: All writes use `BEGIN → SQL → COMMIT → CHECKPOINT` pattern for guaranteed durability
+- **Consistent Write Pattern**: All writes go through `lib/durableOperations.ts`, which runs one write at a time and `CHECKPOINT`s after each
 
 ### Performance Optimizations
-- **Query Optimization**: Automatic LIMIT injection for unbounded SELECT queries
-- **Memory Management**: Real-time memory usage monitoring and warnings
-- **Virtualization**: Row/column virtualization for large datasets in AG Grid
-- **Caching**: Schema information caching with 5-second TTL
-- **Debounced Input**: 150ms debounce on SQL editor to reduce re-renders
-- **Parallel Loading**: Load table metadata in parallel for better performance
+- **Streamed Results**: Reads stop after 100k rows; exports and charts run on the full result inside DuckDB
+- **Memory Management**: Real-time memory usage monitoring
+- **Virtualization**: Row/column virtualization for large datasets in AG Grid; cells are read from Arrow when shown
+- **Chart Aggregation**: `lib/chartQuery.ts` writes SQL that returns one row per mark
 - **Smart Pagination**: Dynamic page sizes based on dataset characteristics
 - Ingestion copies uploads into DuckDB tables (not zero-copy)
 - Prefer Parquet format for better query performance
@@ -112,9 +110,10 @@ npm run test:watch    # Run tests in watch mode
 This project uses Vitest with jsdom environment for unit testing:
 - `npm test` - Run tests once
 - `npm run test:watch` - Run tests in watch mode
-- Tests are colocated with sources (e.g., `lib/*.test.ts`)
+- Tests live next to the sources in `__tests__/` folders
 - Coverage reports generated with v8 provider
 - Test setup in `test/setup.ts` includes fake-indexeddb and browser API polyfills
+- `test/duckdb.ts` runs the shipped DuckDB build in-process; use it for code that writes SQL or reads results
 
 ## Deployment
 Static files can be deployed to any CDN:
@@ -127,20 +126,24 @@ Static files can be deployed to any CDN:
 ### Main Components
 - `DuckDBProvider` (`contexts/DuckDBContext.tsx`): Singleton DuckDB-WASM instance with OPFS persistence
 - `TabbedWorkbench` (`components/TabbedWorkbench.tsx`): Main UI orchestrating all features
-- `FileUploader` (`components/FileUploader.tsx`): Ingests files and composes shadcn primitives for actions
-- `SQLEditor` (`components/SQLEditor.tsx`): CodeMirror-based SQL editor with debounced input
-- `ResultsGrid` (`components/ResultsGrid.tsx`): AG Grid virtualized results display
-- `SchemaExplorer` (`components/SchemaExplorer.tsx`): Database schema browser with caching
+- `FileUploader` (`components/FileUploader.tsx`): Import page for files, URLs, pasted text and sample data
+- `SQLEditor` (`components/SQLEditor.tsx`): CodeMirror-based SQL editor
+- `ResultsPanel` (`components/ResultsPanel.tsx`): Results per statement with copy, chart and export
+- `Visualization` (`components/Visualization.tsx`): Chart of a table or query, configured live
+- `SchemaExplorer` (`components/SchemaExplorer.tsx`): Searchable database schema with actions per table
+- `hooks/`: State behind the workbench (`useQueryRunner`, `useDataImport`, `useSchemaCatalog`)
 - `UI primitives` (`components/ui/*`): shadcn/ui-based primitives (Button, Dialog, DropdownMenu, Tabs, Collapsible, etc.)
 
 ### Core Libraries  
 - `/lib/durableOperations.ts`: **Durable write operations with UI feedback** - All database writes use this API for reliability, retry logic, and real-time user feedback
-- `/lib/performanceUtils.ts`: Query optimization and performance analysis
+- `/lib/scriptRunner.ts`, `/lib/sqlText.ts`: Script execution, statement splitting, quoting and error positions
+- `/lib/arrowValues.ts`: **Always format result values with this** - Arrow hands out raw storage (unscaled decimals, dates as milliseconds)
+- `/lib/dataImport.ts`: Imports; read files through `withDataFile`, because DuckDB-WASM matches registered file names by prefix
+- `/lib/chartQuery.ts`, `/lib/plotlyTransform.ts`: Chart SQL and Plotly figures
 - `/lib/opfsUtils.ts`: Origin Private File System operations for database persistence
 - `/lib/persistence.ts`: Session save/load functionality
 - `/lib/exportUtils.ts`: Data export in multiple formats
 - `/lib/queryStore.ts`: Saved queries management with IndexedDB (Dexie)
-- `/lib/tableMetadataStore.ts`: Table metadata tracking with IndexedDB
 
 ### Next.js Configuration
 - `next.config.js` enables `asyncWebAssembly` and configures webpack for DuckDB-WASM

@@ -1,446 +1,350 @@
 'use client';
 
 import React from 'react';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/Collapsible';
+import { Braces, CalendarDays, ChevronLeft, ChevronRight, Hash, Type, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/Label';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/Select';
 import { Switch } from '@/components/ui/Switch';
-import { Separator } from '@/components/ui/Separator';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/DropdownMenu';
-import { TriangleIcon } from './icons';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
+import {
+  AGGREGATE_LABELS,
+  chartAggregates,
+  chartFields,
+  chartTitle,
+  DEFAULT_BINS,
+  DEFAULT_LIMITS,
+  measureLabel,
+  resolveTimeGrain,
+  type ChartColumn,
+  type ChartConfig,
+  type ChartSource,
+  type ColumnKind,
+  type FieldSpec,
+  type TimeGrain,
+} from '@/lib/chartQuery';
+import type { CatalogTable } from '@/lib/schemaCatalog';
 
-interface TableSelectorProps {
-  tables: string[];
-  selectedTable?: string;
-  onTableSelect: (table: string) => void;
+/** Radix Select has no empty value */
+const NONE = '__none__';
+
+const KIND_ICONS: Record<ColumnKind, LucideIcon> = { numeric: Hash, datetime: CalendarDays, category: Type, other: Braces };
+
+const TIME_GRAINS: TimeGrain[] = ['none', 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year'];
+const grainLabel = (grain: TimeGrain) => (grain === 'none' ? 'exact value' : grain);
+
+interface SettingProps {
+  id: string;
+  label: string;
+  children: React.ReactNode;
 }
 
-const TableSelector: React.FC<TableSelectorProps> = ({ tables, selectedTable, onTableSelect }) => {
-  return (
-    <div className="space-y-2">
-      <Label className="text-sm font-medium">Data Source</Label>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="outline" className="w-full justify-start text-left">
-            <span className={`truncate ${selectedTable ? 'text-foreground' : 'text-muted-foreground'}`} title={selectedTable}>
-              {selectedTable || 'Select a table'}
-            </span>
-            <svg className="ml-auto w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent className="w-full min-w-[200px] max-w-[300px]">
-          {tables.map((table) => (
-            <DropdownMenuItem key={table} onClick={() => onTableSelect(table)} className="flex items-center">
-              <span className="truncate" title={table}>{table}</span>
-              {table === selectedTable && (
-                <svg className="ml-auto w-4 h-4 flex-shrink-0 text-blue-600" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                </svg>
-              )}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-};
-
-interface ColumnSelectorProps {
-  label: string;
-  value?: string;
-  options: string[];
-  onChange: (value: string | undefined) => void;
-  placeholder?: string;
-  required?: boolean;
-  columnTypes?: Record<string, 'numeric' | 'string' | 'datetime' | 'boolean'>;
-  preferredTypes?: ('numeric' | 'string' | 'datetime' | 'boolean')[];
-}
-
-const ColumnSelector: React.FC<ColumnSelectorProps> = ({
-  label,
-  value,
-  options,
-  onChange,
-  placeholder = 'Select column',
-  required = false,
-  columnTypes = {},
-  preferredTypes = []
-}) => {
-  // Sort options to show preferred types first
-  const sortedOptions = [...options].sort((a, b) => {
-    const aType = columnTypes[a];
-    const bType = columnTypes[b];
-    const aPreferred = preferredTypes.includes(aType);
-    const bPreferred = preferredTypes.includes(bType);
-    
-    if (aPreferred && !bPreferred) return -1;
-    if (!aPreferred && bPreferred) return 1;
-    return a.localeCompare(b);
-  });
-
-  const getColumnTypeIcon = (columnType: string) => {
-    switch (columnType) {
-      case 'numeric': return '#';
-      case 'string': return 'T';
-      case 'datetime': return 'D';
-      case 'boolean': return 'B';
-      default: return '?';
-    }
-  };
-
-  return (
-    <div className="space-y-2">
-      <Label className="text-sm font-medium">
-        {label}
-        {required && <span className="text-red-500 ml-1">*</span>}
-      </Label>
-      
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="outline"
-            className="w-full justify-start text-left"
-          >
-            <span className={value ? 'text-foreground' : 'text-muted-foreground'}>
-              {value ? (
-                <div className="flex items-center space-x-2">
-                  <span>{getColumnTypeIcon(columnTypes[value])}</span>
-                  <span>{value}</span>
-                </div>
-              ) : (
-                placeholder
-              )}
-            </span>
-            <svg className="ml-auto w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </Button>
-        </DropdownMenuTrigger>
-        
-        <DropdownMenuContent className="w-full min-w-[200px]">
-          {value && (
-            <>
-              <DropdownMenuItem onClick={() => onChange(undefined)} className="text-red-600">
-                Clear selection
-              </DropdownMenuItem>
-              <Separator />
-            </>
-          )}
-          
-          {sortedOptions.map((option) => (
-            <DropdownMenuItem
-              key={option}
-              onClick={() => onChange(option)}
-              className="flex items-center justify-between"
-            >
-              <div className="flex items-center space-x-2">
-                <span>{getColumnTypeIcon(columnTypes[option])}</span>
-                <span>{option}</span>
-              </div>
-              {preferredTypes.includes(columnTypes[option]) && (
-                <span className="text-xs text-blue-600 dark:text-blue-400">recommended</span>
-              )}
-              {option === value && (
-                <svg className="w-4 h-4 text-blue-600" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                </svg>
-              )}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-};
-
-const TextInput: React.FC<{
-  label: string;
-  value?: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-}> = ({ label, value, onChange, placeholder }) => (
-  <div className="space-y-2">
-    <Label className="text-sm font-medium">{label}</Label>
-    <input
-      type="text"
-      value={value || ''}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={placeholder}
-      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-    />
+const Setting: React.FC<SettingProps> = ({ id, label, children }) => (
+  <div className="space-y-1.5">
+    <Label htmlFor={id} className="text-xs text-muted-foreground">{label}</Label>
+    {children}
   </div>
 );
 
-const NumberInput: React.FC<{
+interface ChoiceProps<T extends string> {
+  id: string;
   label: string;
-  value?: number;
+  value: T;
+  options: readonly { value: T; label: string }[];
+  onChange: (value: T) => void;
+}
+
+function Choice<T extends string>({ id, label, value, options, onChange }: ChoiceProps<T>) {
+  return (
+    <Setting id={id} label={label}>
+      <Select value={value} onValueChange={(next) => onChange(next as T)}>
+        <SelectTrigger id={id} className="h-9"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </Setting>
+  );
+}
+
+interface ColumnSelectProps {
+  spec: FieldSpec;
+  value: string | undefined;
+  columns: readonly ChartColumn[];
+  onChange: (column: string | undefined) => void;
+}
+
+const ColumnSelect: React.FC<ColumnSelectProps> = ({ spec, value, columns, onChange }) => {
+  const id = `chart-${spec.field}`;
+  const options = columns.filter(({ kind }) => spec.kinds.includes(kind));
+  return (
+    <Setting id={id} label={spec.required ? spec.label : `${spec.label} (optional)`}>
+      <Select value={value ?? (spec.required ? '' : NONE)} onValueChange={(next) => onChange(next === NONE ? undefined : next)}>
+        <SelectTrigger id={id} className="h-9"><SelectValue placeholder="Choose a column" /></SelectTrigger>
+        <SelectContent>
+          {!spec.required && <SelectItem value={NONE}>None</SelectItem>}
+          {options.map(({ name, kind, type }) => {
+            const Icon = KIND_ICONS[kind];
+            return (
+              <SelectItem key={name} value={name} title={type}>
+                <span className="flex min-w-0 items-center gap-2 pr-1">
+                  <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{name}</span>
+                </span>
+              </SelectItem>
+            );
+          })}
+        </SelectContent>
+      </Select>
+    </Setting>
+  );
+};
+
+interface NumberSettingProps {
+  id: string;
+  label: string;
+  value: number | undefined;
+  placeholder: string;
+  max: number;
   onChange: (value: number | undefined) => void;
-  placeholder?: string;
-  min?: number;
-  max?: number;
-}> = ({ label, value, onChange, placeholder, min, max }) => (
-  <div className="space-y-2">
-    <Label className="text-sm font-medium">{label}</Label>
-    <input
+}
+
+const NumberSetting: React.FC<NumberSettingProps> = ({ id, label, value, placeholder, max, onChange }) => (
+  <Setting id={id} label={label}>
+    <Input
+      id={id}
       type="number"
-      value={value || ''}
-      onChange={(e) => {
-        const val = e.target.value;
-        if (val === '') {
-          onChange(undefined);
-        } else {
-          const num = parseInt(val, 10);
-          if (!isNaN(num)) {
-            onChange(num);
-          }
-        }
-      }}
-      placeholder={placeholder}
-      min={min}
+      min={1}
       max={max}
-      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+      value={value ?? ''}
+      placeholder={placeholder}
+      onChange={(event) => {
+        const next = Math.trunc(event.target.valueAsNumber);
+        onChange(next >= 1 ? Math.min(next, max) : undefined);
+      }}
+      className="h-9"
     />
-  </div>
+  </Setting>
 );
 
-import { ChartConfig, detectColumnTypes } from '@/lib/plotlyTransform';
-import { Table as ArrowTable } from 'apache-arrow';
+interface ToggleProps {
+  id: string;
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}
+
+const Toggle: React.FC<ToggleProps> = ({ id, label, checked, onChange }) => (
+  <div className="flex items-center justify-between">
+    <Label htmlFor={id} className="font-normal">{label}</Label>
+    <Switch id={id} checked={checked} onCheckedChange={onChange} />
+  </div>
+);
 
 interface ChartConfigSidebarProps {
+  source: ChartSource;
+  onSourceChange: (source: ChartSource) => void;
+  tables: readonly CatalogTable[];
+  /** SQL of the most recent query result */
+  latestQuery: string | null;
+  /** Null until the source's columns are known */
+  config: ChartConfig | null;
+  columns: readonly ChartColumn[];
+  onConfigChange: (config: ChartConfig) => void;
   isCollapsed: boolean;
   onCollapseToggle: () => void;
-  config: ChartConfig;
-  onConfigChange: (config: ChartConfig) => void;
-  data: ArrowTable | null;
-  tables?: string[];
-  selectedTable?: string;
-  onTableSelect?: (table: string) => void;
-  isMobile?: boolean;
 }
 
-export const ChartConfigSidebar: React.FC<ChartConfigSidebarProps> = ({ 
-  isCollapsed, 
-  onCollapseToggle, 
-  config, 
-  onConfigChange, 
-  data, 
-  tables = [],
-  selectedTable,
-  onTableSelect,
-  isMobile = false
+export const ChartConfigSidebar: React.FC<ChartConfigSidebarProps> = ({
+  source,
+  onSourceChange,
+  tables,
+  latestQuery,
+  config,
+  columns,
+  onConfigChange,
+  isCollapsed,
+  onCollapseToggle
 }) => {
-  const [localConfig, setLocalConfig] = React.useState<ChartConfig>(config);
-
-  const columnTypes = React.useMemo(() => {
-    return data ? detectColumnTypes(data) : {};
-  }, [data]);
-
-  const availableColumns = React.useMemo(() => {
-    return data ? data.schema.fields.map(field => field.name) : [];
-  }, [data]);
-
-  const updateConfig = React.useCallback((updates: Partial<ChartConfig>) => {
-    setLocalConfig(prev => ({ ...prev, ...updates }));
-  }, []);
-
-  const handleApply = React.useCallback(() => {
-    onConfigChange(localConfig);
-  }, [localConfig, onConfigChange]);
-
-  const handleReset = React.useCallback(() => {
-    setLocalConfig(config);
-  }, [config]);
-
-  React.useEffect(() => {
-    setLocalConfig(config);
-  }, [config]);
-
-  const getPreferredTypesForChart = (chartType: ChartConfig['type'], axis: 'x' | 'y'): ('numeric' | 'string' | 'datetime' | 'boolean')[] => {
-    switch (chartType) {
-      case 'scatter':
-        return ['numeric'];
-      case 'line':
-        if (axis === 'x') return ['datetime', 'numeric'];
-        return ['numeric'];
-      case 'bar':
-        if (axis === 'x') return ['string', 'datetime'];
-        return ['numeric'];
-      case 'pie':
-        if (axis === 'x') return ['string'];
-        return ['numeric'];
-      case 'histogram':
-        return ['numeric'];
-      default:
-        return [];
-    }
-  };
-
-  if (isCollapsed && !isMobile) {
+  if (isCollapsed) {
     return (
-      <div className="p-2">
-        <Button onClick={onCollapseToggle} variant="ghost" size="icon">
-          <TriangleIcon className="transform rotate-90" />
-        </Button>
-      </div>
+      <Button onClick={onCollapseToggle} variant="ghost" size="icon" title="Show chart settings" aria-label="Show chart settings">
+        <ChevronLeft className="h-4 w-4" />
+      </Button>
     );
   }
 
-  const containerClasses = isMobile 
-    ? "w-full border border-gray-200 dark:border-gray-700 rounded-lg p-4" 
-    : "w-80 border-l border-gray-200 dark:border-gray-700 p-4";
+  const queries = [
+    ...(source.kind === 'query' ? [{ value: 'query:current', sql: source.sql, label: source.sql === latestQuery ? 'Latest query result' : 'Charted query' }] : []),
+    ...(latestQuery !== null && !(source.kind === 'query' && source.sql === latestQuery) ? [{ value: 'query:latest', sql: latestQuery, label: 'Latest query result' }] : []),
+  ];
 
   return (
-    <div className={containerClasses}>
-      <div className="flex justify-between items-center mb-4">
-        <h3 className="text-lg font-semibold">Configure Chart</h3>
-        {!isMobile && (
-          <Button onClick={onCollapseToggle} variant="ghost" size="icon">
-            <TriangleIcon className="transform -rotate-90" />
-          </Button>
-        )}
+    <div className="w-full space-y-4 rounded-lg border p-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Chart settings</h3>
+        <Button onClick={onCollapseToggle} variant="ghost" size="icon" className="hidden h-7 w-7 lg:inline-flex" title="Hide chart settings" aria-label="Hide chart settings">
+          <ChevronRight className="h-4 w-4" />
+        </Button>
       </div>
-      <Tabs defaultValue="data-mapping">
-        <TabsList className="grid w-full grid-cols-2">
-          <TabsTrigger value="data-mapping">Data</TabsTrigger>
-          <TabsTrigger value="appearance">Appearance</TabsTrigger>
-        </TabsList>
-        <TabsContent value="data-mapping">
-          <div className={isMobile ? "p-2 space-y-3" : "p-4 space-y-4"}>
-            {tables.length > 0 && onTableSelect && (
-              <>
-                <TableSelector 
-                  tables={tables} 
-                  selectedTable={selectedTable} 
-                  onTableSelect={onTableSelect} 
-                />
-                <Separator />
-              </>
+
+      <Setting id="chart-source" label="Data">
+        <Select
+          value={source.kind === 'table' ? `table:${source.name}` : 'query:current'}
+          onValueChange={(value) => {
+            const query = queries.find((option) => option.value === value);
+            onSourceChange(query ? { kind: 'query', sql: query.sql } : { kind: 'table', name: value.slice('table:'.length) });
+          }}
+        >
+          <SelectTrigger id="chart-source" className="h-9"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {queries.length > 0 && (
+              <SelectGroup>
+                <SelectLabel>Queries</SelectLabel>
+                {queries.map(({ value, sql, label }) => <SelectItem key={value} value={value} title={sql.slice(0, 500)}>{label}</SelectItem>)}
+              </SelectGroup>
             )}
-
-            {localConfig.type !== 'histogram' && (
-              <ColumnSelector
-                label="X-Axis Column"
-                value={localConfig.xColumn}
-                options={availableColumns}
-                onChange={(value) => updateConfig({ xColumn: value })}
-                placeholder="Select X column"
-                required
-                columnTypes={columnTypes}
-                preferredTypes={getPreferredTypesForChart(localConfig.type, 'x')}
-              />
+            {tables.length > 0 && (
+              <SelectGroup>
+                <SelectLabel>Tables</SelectLabel>
+                {tables.map(({ name }) => <SelectItem key={name} value={`table:${name}`}>{name}</SelectItem>)}
+              </SelectGroup>
             )}
+          </SelectContent>
+        </Select>
+      </Setting>
 
-            {localConfig.type !== 'histogram' && (
-              <ColumnSelector
-                label="Y-Axis Column"
-                value={localConfig.yColumn}
-                options={availableColumns}
-                onChange={(value) => updateConfig({ yColumn: value })}
-                placeholder="Select Y column"
-                required
-                columnTypes={columnTypes}
-                preferredTypes={getPreferredTypesForChart(localConfig.type, 'y')}
-              />
-            )}
-
-            {localConfig.type === 'histogram' && (
-              <>
-                <ColumnSelector
-                  label="Column to Analyze"
-                  value={localConfig.xColumn}
-                  options={availableColumns}
-                  onChange={(value) => updateConfig({ xColumn: value })}
-                  placeholder="Select column for histogram"
-                  required
-                  columnTypes={columnTypes}
-                  preferredTypes={['numeric']}
-                />
-                <NumberInput
-                  label="Number of Bins"
-                  value={localConfig.nbins}
-                  onChange={(value) => updateConfig({ nbins: value })}
-                  placeholder="Auto"
-                  min={1}
-                  max={200}
-                />
-              </>
-            )}
-
-            {localConfig.type === 'scatter' && (
-              <>
-                <ColumnSelector
-                  label="Color Column (Optional)"
-                  value={localConfig.colorColumn}
-                  options={availableColumns}
-                  onChange={(value) => updateConfig({ colorColumn: value })}
-                  placeholder="Color points by column"
-                  columnTypes={columnTypes}
-                />
-
-                <ColumnSelector
-                  label="Size Column (Optional)"
-                  value={localConfig.sizeColumn}
-                  options={availableColumns}
-                  onChange={(value) => updateConfig({ sizeColumn: value })}
-                  placeholder="Size points by column"
-                  columnTypes={columnTypes}
-                  preferredTypes={['numeric']}
-                />
-              </>
-            )}
-          </div>
-        </TabsContent>
-        <TabsContent value="appearance">
-          <div className={isMobile ? "p-2 space-y-3" : "p-4 space-y-4"}>
-            <TextInput
-              label="Chart Title"
-              value={localConfig.title}
-              onChange={(value) => updateConfig({ title: value })}
-              placeholder="Enter chart title"
-            />
-
-            <div className={isMobile ? "space-y-3" : "grid grid-cols-2 gap-4"}>
-              <TextInput
-                label="X-Axis Title"
-                value={localConfig.xTitle}
-                onChange={(value) => updateConfig({ xTitle: value })}
-                placeholder="X-axis label"
-              />
-              
-              {localConfig.type !== 'histogram' && (
-                <TextInput
-                  label="Y-Axis Title"
-                  value={localConfig.yTitle}
-                  onChange={(value) => updateConfig({ yTitle: value })}
-                  placeholder="Y-axis label"
-                />
-              )}
-            </div>
-
-            <div className="flex items-center justify-between">
-              <Label className="text-sm font-medium">Show Legend</Label>
-              <Switch
-                checked={localConfig.showLegend !== false}
-                onCheckedChange={(checked) => updateConfig({ showLegend: checked })}
-              />
-            </div>
-          </div>
-        </TabsContent>
-      </Tabs>
-      <div className="flex justify-between pt-4 border-t">
-          <Button variant="outline" onClick={handleReset}>
-            Reset
-          </Button>
-          
-          <div className="flex space-x-2">
-            <Button onClick={handleApply}>
-              Apply Changes
-            </Button>
-          </div>
-        </div>
+      {config && (
+        <Tabs defaultValue="data">
+          <TabsList className="grid h-9 w-full grid-cols-2">
+            <TabsTrigger value="data">Columns</TabsTrigger>
+            <TabsTrigger value="appearance">Appearance</TabsTrigger>
+          </TabsList>
+          <TabsContent value="data" className="space-y-3 pt-3">
+            <ColumnSettings config={config} columns={columns} onConfigChange={onConfigChange} />
+          </TabsContent>
+          <TabsContent value="appearance" className="space-y-3 pt-3">
+            <AppearanceSettings config={config} onConfigChange={onConfigChange} />
+          </TabsContent>
+        </Tabs>
+      )}
     </div>
+  );
+};
+
+const ColumnSettings: React.FC<{
+  config: ChartConfig;
+  columns: readonly ChartColumn[];
+  onConfigChange: (config: ChartConfig) => void;
+}> = ({ config, columns, onConfigChange }) => {
+  const { type } = config;
+  const change = (changes: Partial<ChartConfig>) => onConfigChange({ ...config, ...changes });
+  const x = columns.find(({ name }) => name === config.x);
+  const aggregates = chartAggregates(type);
+  const fields = chartFields(config);
+  const isRanked = x?.kind === 'category' && (type === 'bar' || type === 'heatmap' || type === 'box');
+
+  return (
+    <>
+      {fields.filter(({ field }) => field !== 'y' || aggregates.length === 0).map((spec) => (
+        <ColumnSelect key={spec.field} spec={spec} value={config[spec.field]} columns={columns} onChange={(column) => change({ [spec.field]: column })} />
+      ))}
+
+      {aggregates.length > 0 && (
+        <div className="grid grid-cols-2 gap-2">
+          <Choice
+            id="chart-aggregate"
+            label="Measure"
+            value={config.aggregate}
+            options={aggregates.map((value) => ({ value, label: AGGREGATE_LABELS[value] }))}
+            onChange={(aggregate) => change({ aggregate })}
+          />
+          {fields.filter(({ field }) => field === 'y').map((spec) => (
+            <ColumnSelect key={spec.field} spec={{ ...spec, label: 'of' }} value={config.y} columns={columns} onChange={(y) => change({ y })} />
+          ))}
+        </div>
+      )}
+
+      {x?.kind === 'datetime' && type !== 'scatter' && (
+        <Choice
+          id="chart-time-grain"
+          label={`Group ${x.name} by`}
+          value={config.timeGrain}
+          options={[
+            { value: 'auto' as const, label: `Automatic (${grainLabel(resolveTimeGrain({ type, timeGrain: 'auto' }, x))})` },
+            ...TIME_GRAINS.map((value) => ({ value, label: grainLabel(value) })),
+          ]}
+          onChange={(timeGrain) => change({ timeGrain })}
+        />
+      )}
+
+      {isRanked && (
+        <Choice
+          id="chart-sort"
+          label="Order"
+          value={config.sort}
+          options={[{ value: 'value' as const, label: 'Largest first' }, { value: 'label' as const, label: 'Alphabetical' }]}
+          onChange={(sort) => change({ sort })}
+        />
+      )}
+      {(isRanked || type === 'pie') && (
+        <NumberSetting
+          id="chart-limit"
+          label={type === 'pie' ? 'Most slices' : 'Most categories'}
+          value={config.limit}
+          placeholder={String(DEFAULT_LIMITS[type] ?? 30)}
+          max={type === 'pie' ? 50 : 500}
+          onChange={(limit) => change({ limit })}
+        />
+      )}
+      {type === 'histogram' && (
+        <NumberSetting id="chart-bins" label="Bins (approximate)" value={config.bins} placeholder={String(DEFAULT_BINS)} max={500} onChange={(bins) => change({ bins })} />
+      )}
+    </>
+  );
+};
+
+const AppearanceSettings: React.FC<{
+  config: ChartConfig;
+  onConfigChange: (config: ChartConfig) => void;
+}> = ({ config, onConfigChange }) => {
+  const { type } = config;
+  const change = (changes: Partial<ChartConfig>) => onConfigChange({ ...config, ...changes });
+  const hasAxes = type !== 'pie';
+  const isMeasured = chartAggregates(type).length > 0;
+
+  return (
+    <>
+      <Setting id="chart-title" label="Title">
+        <Input id="chart-title" value={config.title ?? ''} placeholder={chartTitle(config)} onChange={(event) => change({ title: event.target.value || undefined })} className="h-9" />
+      </Setting>
+      {hasAxes && (
+        <div className="grid grid-cols-2 gap-2">
+          <Setting id="chart-x-title" label="X axis title">
+            <Input id="chart-x-title" value={config.xTitle ?? ''} placeholder={config.x} onChange={(event) => change({ xTitle: event.target.value || undefined })} className="h-9" />
+          </Setting>
+          <Setting id="chart-y-title" label="Y axis title">
+            <Input id="chart-y-title" value={config.yTitle ?? ''} placeholder={type === 'heatmap' ? config.series : isMeasured ? measureLabel(config) : config.y} onChange={(event) => change({ yTitle: event.target.value || undefined })} className="h-9" />
+          </Setting>
+        </div>
+      )}
+      {(type === 'bar' || type === 'area') && config.series && (
+        <Toggle id="chart-stacked" label="Stack series" checked={config.stacked} onChange={(stacked) => change({ stacked })} />
+      )}
+      {type === 'bar' && (
+        <Toggle id="chart-horizontal" label="Horizontal bars" checked={config.horizontal} onChange={(horizontal) => change({ horizontal })} />
+      )}
+      {hasAxes && type !== 'heatmap' && (
+        <Toggle id="chart-log" label="Logarithmic scale" checked={config.logScale} onChange={(logScale) => change({ logScale })} />
+      )}
+      {type !== 'heatmap' && type !== 'box' && type !== 'histogram' && (
+        <Toggle
+          id="chart-legend"
+          label="Legend"
+          checked={config.showLegend ?? (type === 'pie' ? false : config.series !== undefined)}
+          onChange={(showLegend) => change({ showLegend })}
+        />
+      )}
+    </>
   );
 };

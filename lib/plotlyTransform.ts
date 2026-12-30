@@ -1,423 +1,361 @@
-import { Table as ArrowTable } from 'apache-arrow';
-import { PlotData, Layout, Config } from 'plotly.js';
-import { logger } from '@/lib/logger';
-import type { DataRow, VisualizationDataset, BaseChartConfig } from './types';
-import { toErrorMessage } from './utils';
+/** Turns the result of a chart query (see `lib/chartQuery.ts`) into a Plotly figure. */
 
-export interface ChartConfig extends BaseChartConfig {
-  type: 'scatter' | 'bar' | 'line' | 'pie' | 'histogram';
-  xColumn?: string;
-  yColumn?: string;
-  colorColumn?: string;
-  sizeColumn?: string;
-  xTitle?: string;
-  yTitle?: string;
-  nbins?: number;
-}
+import type { Table as ArrowTable } from 'apache-arrow';
+import type { Data, Layout, LayoutAxis } from 'plotly.js';
+import { AGGREGATE_LABELS, chartTitle, measureLabel, type ChartColumn, type ChartConfig } from './chartQuery';
 
-export interface PlotlyData {
-  data: Partial<PlotData>[];
+export interface ChartFigure {
+  data: Data[];
   layout: Partial<Layout>;
-  config?: Partial<Config>;
+  /** What the chart leaves out, for display next to it */
+  notes: string[];
 }
 
-export interface TransformError extends Error {
-  type: 'INVALID_DATA' | 'UNSUPPORTED_TYPE' | 'TRANSFORMATION_ERROR';
-  details?: string;
+interface FigureOptions {
+  table: ArrowTable;
+  config: ChartConfig;
+  columns: readonly ChartColumn[];
+  theme: 'light' | 'dark';
+  /** Draw large numbers of points on the GPU */
+  useWebGL: boolean;
 }
 
-export class PlotlyTransformError extends Error implements TransformError {
-  type: TransformError['type'];
-  details?: string;
+/** Chart queries return only these types */
+type Cell = string | number | null;
 
-  constructor(message: string, type: TransformError['type'], details?: string) {
-    super(message);
-    this.name = 'PlotlyTransformError';
-    this.type = type;
-    this.details = details;
-  }
-}
+const PALETTE = [
+  '#3b82f6', '#f97316', '#10b981', '#a855f7', '#eab308', '#ef4444',
+  '#06b6d4', '#ec4899', '#84cc16', '#6366f1', '#14b8a6', '#f59e0b',
+];
+const OTHER_COLOR = '#94a3b8';
 
-// Data type detection utilities
-export const detectColumnTypes = (arrowTable: ArrowTable): Record<string, 'numeric' | 'string' | 'datetime' | 'boolean'> => {
-  const columnTypes: Record<string, 'numeric' | 'string' | 'datetime' | 'boolean'> = {};
-  
-  for (const field of arrowTable.schema.fields) {
-    const typeString = field.type.toString();
-    
-    if (typeString.includes('int') || 
-        typeString.includes('float') || 
-        typeString.includes('double') || 
-        typeString.includes('decimal')) {
-      columnTypes[field.name] = 'numeric';
-    } else if (typeString.includes('timestamp') || 
-               typeString.includes('date')) {
-      columnTypes[field.name] = 'datetime';
-    } else if (typeString.includes('bool')) {
-      columnTypes[field.name] = 'boolean';
-    } else {
-      columnTypes[field.name] = 'string';
-    }
-  }
-  
-  return columnTypes;
+export const CHART_THEMES = {
+  dark: { text: '#e2e8f0', grid: '#1e293b', line: '#475569', background: '#020817' },
+  light: { text: '#334155', grid: '#e2e8f0', line: '#94a3b8', background: '#ffffff' },
+} as const;
+
+/** SVG handles this many marks well; beyond it WebGL is worth its lower image quality */
+const WEBGL_MIN_POINTS = 2000;
+
+const cells = (table: ArrowTable, name: string): Cell[] => {
+  const vector = table.getChild(name);
+  return vector ? Array.from({ length: table.numRows }, (_, i): Cell => vector.get(i)) : [];
 };
+const label = (value: Cell): Cell => value ?? '(none)';
+const count = (n: number): string => n.toLocaleString('en-US');
+const compareCells = (a: Cell, b: Cell): number =>
+  typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
 
-// Smart chart configuration based on data types
-export const suggestChartConfig = (arrowTable: ArrowTable): ChartConfig[] => {
-  const columnTypes = detectColumnTypes(arrowTable);
-  const columns = Object.keys(columnTypes);
-  const numericColumns = columns.filter(col => columnTypes[col] === 'numeric');
-  const stringColumns = columns.filter(col => columnTypes[col] === 'string');
-  const datetimeColumns = columns.filter(col => columnTypes[col] === 'datetime');
-  
-  const suggestions: ChartConfig[] = [];
-  
-  // If we have 2+ numeric columns, suggest scatter plot
-  if (numericColumns.length >= 2) {
-    suggestions.push({
-      type: 'scatter',
-      xColumn: numericColumns[0],
-      yColumn: numericColumns[1],
-      title: `${numericColumns[1]} vs ${numericColumns[0]}`,
-      useWebGL: arrowTable.numRows > 10000
-    });
-  }
-  
-  // If we have datetime + numeric, suggest line chart
-  if (datetimeColumns.length > 0 && numericColumns.length > 0) {
-    suggestions.push({
-      type: 'line',
-      xColumn: datetimeColumns[0],
-      yColumn: numericColumns[0],
-      title: `${numericColumns[0]} over time`,
-      useWebGL: arrowTable.numRows > 10000
-    });
-  }
-  
-  // If we have categorical + numeric, suggest bar chart
-  if (stringColumns.length > 0 && numericColumns.length > 0) {
-    suggestions.push({
-      type: 'bar',
-      xColumn: stringColumns[0],
-      yColumn: numericColumns[0],
-      title: `${numericColumns[0]} by ${stringColumns[0]}`
-    });
-  }
-  
-  // Always suggest histogram for numeric columns
-  if (numericColumns.length > 0) {
-    suggestions.push({
-      type: 'histogram',
-      xColumn: numericColumns[0],
-      title: `Distribution of ${numericColumns[0]}`
-    });
-  }
-  
-  return suggestions;
-};
-
-// Core transformation function with performance optimization
-export const transformArrowToPlotly = (
-  arrowTable: ArrowTable, 
-  config: ChartConfig
-): PlotlyData => {
-  try {
-    if (!arrowTable || arrowTable.numRows === 0) {
-      throw new PlotlyTransformError('No data available for charting', 'INVALID_DATA');
-    }
-
-    // Convert Arrow table to JS objects (step 1 of transformation pipeline)
-    const dataObjects: DataRow[] = arrowTable.toArray().map(row => row.toJSON() as DataRow);
-    
-    // Performance check for large datasets
-    const rowCount = dataObjects.length;
-    if (rowCount > 100000) {
-      logger.warn(`Large dataset detected (${rowCount} rows). Consider sampling or aggregation for better performance.`);
-    }
-    
-    // Generate Plotly data based on chart type
-    const plotlyData: PlotlyData = {
-      data: [],
-      layout: {
-        title: config.title || 'Query Results',
-        showlegend: config.showLegend !== false,
-        paper_bgcolor: 'rgba(0,0,0,0)',
-        plot_bgcolor: 'rgba(0,0,0,0)',
-        font: {
-          color: '#374151' // Default to dark gray, will be overridden by theme
-        },
-        margin: { l: 60, r: 40, t: 80, b: 60 }
-      },
-      config: {
-        responsive: true,
-        displayModeBar: true,
-        modeBarButtonsToRemove: ['lasso2d', 'select2d'],
-        displaylogo: false,
-        toImageButtonOptions: {
-          format: 'png',
-          filename: 'chart',
-          height: 600,
-          width: 800,
-          scale: 2
-        }
-      }
-    };
-
-    // Transform data based on chart type
-    switch (config.type) {
-      case 'scatter':
-        plotlyData.data = createScatterTrace(dataObjects, config);
-        break;
-      case 'line':
-        plotlyData.data = createLineTrace(dataObjects, config);
-        break;
-      case 'bar':
-        plotlyData.data = createBarTrace(dataObjects, config);
-        break;
-      case 'pie':
-        plotlyData.data = createPieTrace(dataObjects, config);
-        break;
-      case 'histogram':
-        plotlyData.data = createHistogramTrace(dataObjects, config);
-        break;
-      default:
-        throw new PlotlyTransformError(`Unsupported chart type: ${config.type}`, 'UNSUPPORTED_TYPE');
-    }
-
-    // Apply axis labels
-    if (config.xColumn && config.xTitle !== undefined) {
-      plotlyData.layout.xaxis = { title: config.xTitle || config.xColumn };
-    }
-    if (config.yColumn && config.yTitle !== undefined) {
-      plotlyData.layout.yaxis = { title: config.yTitle || config.yColumn };
-    }
-
-    return plotlyData;
-    
-  } catch (error: unknown) {
-    if (error instanceof PlotlyTransformError) {
-      throw error;
-    }
-    throw new PlotlyTransformError(
-      `Data transformation failed: ${toErrorMessage(error)}`,
-      'TRANSFORMATION_ERROR',
-      error instanceof Error ? error.stack : undefined
-    );
-  }
-};
-
-// Individual trace creation functions (optimized single-loop approach)
-const createScatterTrace = (data: any[], config: ChartConfig): Partial<PlotData>[] => {
-  if (!config.xColumn || !config.yColumn) {
-    throw new PlotlyTransformError('Scatter plot requires both X and Y columns', 'INVALID_DATA');
-  }
-
-  const x: any[] = [];
-  const y: any[] = [];
-  const colors: any[] = [];
-  const sizes: any[] = [];
-  const text: string[] = [];
-
-  // Single loop optimization for performance
-  for (const row of data) {
-    x.push(row[config.xColumn]);
-    y.push(row[config.yColumn]);
-    
-    if (config.colorColumn) {
-      colors.push(row[config.colorColumn]);
-    }
-    if (config.sizeColumn) {
-      sizes.push(row[config.sizeColumn]);
-    }
-    
-    // Create hover text
-    text.push(`${config.xColumn}: ${row[config.xColumn]}<br>${config.yColumn}: ${row[config.yColumn]}`);
-  }
-
-  const trace: Partial<PlotData> = {
-    type: config.useWebGL ? 'scattergl' : 'scatter',
-    mode: 'markers',
-    x,
-    y,
-    text,
-    hovertemplate: '%{text}<extra></extra>',
-    name: `${config.yColumn} vs ${config.xColumn}`,
-    marker: {
-      size: config.sizeColumn ? sizes : 6,
-      color: config.colorColumn ? colors : undefined,
-      colorscale: config.colorColumn ? 'Viridis' : undefined,
-      showscale: !!config.colorColumn,
-      colorbar: config.colorColumn ? { title: { text: config.colorColumn } } : undefined
-    }
+export function buildFigure({ table, config, columns, theme, useWebGL }: FigureOptions): ChartFigure {
+  const colors = CHART_THEMES[theme];
+  const { data, layout, notes } = buildTraces(table, config, columns, useWebGL);
+  const axisStyle: Partial<LayoutAxis> = {
+    gridcolor: colors.grid,
+    zerolinecolor: colors.line,
+    linecolor: colors.line,
+    automargin: true,
   };
-
-  return [trace];
-};
-
-const createLineTrace = (data: any[], config: ChartConfig): Partial<PlotData>[] => {
-  if (!config.xColumn || !config.yColumn) {
-    throw new PlotlyTransformError('Line chart requires both X and Y columns', 'INVALID_DATA');
-  }
-
-  const x: any[] = [];
-  const y: any[] = [];
-
-  for (const row of data) {
-    x.push(row[config.xColumn]);
-    y.push(row[config.yColumn]);
-  }
-
-  const trace: Partial<PlotData> = {
-    type: config.useWebGL ? 'scattergl' : 'scatter',
-    mode: 'lines+markers',
-    x,
-    y,
-    name: config.yColumn,
-    line: { shape: 'linear' },
-    marker: { size: 4 }
-  };
-
-  return [trace];
-};
-
-const createBarTrace = (data: any[], config: ChartConfig): Partial<PlotData>[] => {
-  if (!config.xColumn || !config.yColumn) {
-    throw new PlotlyTransformError('Bar chart requires both X and Y columns', 'INVALID_DATA');
-  }
-
-  // Aggregate data if we have multiple rows for same category
-  const aggregated: Record<string, number> = {};
-  
-  for (const row of data) {
-    const category = String(row[config.xColumn]);
-    const value = Number(row[config.yColumn]) || 0;
-    aggregated[category] = (aggregated[category] || 0) + value;
-  }
-
-  const x = Object.keys(aggregated);
-  const y = Object.values(aggregated);
-
-  const trace: Partial<PlotData> = {
-    type: 'bar',
-    x,
-    y,
-    name: config.yColumn,
-    marker: {
-      color: 'rgba(55, 128, 191, 0.7)',
-      line: {
-        color: 'rgba(55, 128, 191, 1.0)',
-        width: 1
-      }
-    }
-  };
-
-  return [trace];
-};
-
-const createPieTrace = (data: any[], config: ChartConfig): Partial<PlotData>[] => {
-  if (!config.xColumn || !config.yColumn) {
-    throw new PlotlyTransformError('Pie chart requires both labels and values columns', 'INVALID_DATA');
-  }
-
-  const labels: string[] = [];
-  const values: number[] = [];
-
-  for (const row of data) {
-    labels.push(String(row[config.xColumn]));
-    values.push(Number(row[config.yColumn]) || 0);
-  }
-
-  const trace: Partial<PlotData> = {
-    type: 'pie',
-    labels,
-    values,
-    textinfo: 'label+percent',
-    textposition: 'outside',
-    automargin: true
-  };
-
-  return [trace];
-};
-
-const createHistogramTrace = (data: any[], config: ChartConfig): Partial<PlotData>[] => {
-  if (!config.xColumn) {
-    throw new PlotlyTransformError('Histogram requires a column to analyze', 'INVALID_DATA');
-  }
-
-  const x: number[] = [];
-
-  for (const row of data) {
-    const value = Number(row[config.xColumn]);
-    if (!isNaN(value)) {
-      x.push(value);
-    }
-  }
-
-  if (x.length === 0) {
-    throw new PlotlyTransformError('No numeric values found for histogram', 'INVALID_DATA');
-  }
-
-  const trace: Partial<PlotData> = {
-    type: 'histogram',
-    x,
-    name: config.xColumn,
-    nbinsx: config.nbins,
-    marker: {
-      color: 'rgba(55, 128, 191, 0.7)',
-      line: {
-        color: 'rgba(55, 128, 191, 1.0)',
-        width: 1
-      }
-    }
-  } as any;
-
-  return [trace];
-};
-
-// Export utility functions
-export const applyThemeToLayout = (layout: Partial<Layout>, theme: 'light' | 'dark'): Partial<Layout> => {
-  if (theme === 'dark') {
-    return {
-      ...layout,
-      paper_bgcolor: 'rgba(0,0,0,0)',
-      plot_bgcolor: 'rgba(0,0,0,0)',
-      font: { color: '#f3f4f6' },
-      xaxis: { 
-        ...layout.xaxis, 
-        gridcolor: '#374151',
-        zerolinecolor: '#4b5563',
-        tickcolor: '#6b7280',
-        linecolor: '#6b7280'
-      },
-      yaxis: { 
-        ...layout.yaxis, 
-        gridcolor: '#374151',
-        zerolinecolor: '#4b5563',
-        tickcolor: '#6b7280',
-        linecolor: '#6b7280'
-      }
-    };
-  }
-  
+  // The vertical line at the pointer. Setting these on an axis also turns the line on.
+  const hoverLine: Partial<LayoutAxis> = layout.hovermode === 'x unified'
+    ? { spikecolor: colors.line, spikethickness: 1, spikedash: 'solid' }
+    : {};
   return {
-    ...layout,
-    paper_bgcolor: 'rgba(0,0,0,0)',
-    plot_bgcolor: 'rgba(0,0,0,0)',
-    font: { color: '#374151' },
-    xaxis: { 
-      ...layout.xaxis, 
-      gridcolor: '#e5e7eb',
-      zerolinecolor: '#d1d5db',
-      tickcolor: '#9ca3af',
-      linecolor: '#9ca3af'
+    data,
+    notes,
+    layout: {
+      title: { text: config.title || chartTitle(config), x: 0.02, xanchor: 'left', font: { size: 16 } },
+      font: { family: 'Inter, system-ui, sans-serif', size: 12, color: colors.text },
+      colorway: PALETTE,
+      // The page's own color: Plotly derives contrasts from it, and exported files need one
+      paper_bgcolor: colors.background,
+      plot_bgcolor: colors.background,
+      margin: { l: 56, r: 24, t: 56, b: 48 },
+      hoverlabel: { bgcolor: colors.background, bordercolor: colors.line, font: { color: colors.text } },
+      showlegend: config.showLegend ?? data.length > 1,
+      legend: { bgcolor: 'rgba(0,0,0,0)' },
+      ...layout,
+      xaxis: { ...axisStyle, ...hoverLine, ...layout.xaxis },
+      yaxis: { ...axisStyle, ...layout.yaxis },
     },
-    yaxis: { 
-      ...layout.yaxis, 
-      gridcolor: '#e5e7eb',
-      zerolinecolor: '#d1d5db',
-      tickcolor: '#9ca3af',
-      linecolor: '#9ca3af'
-    }
   };
-};
+}
+
+function buildTraces(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[], useWebGL: boolean): ChartFigure {
+  switch (config.type) {
+    case 'pie':
+      return pieFigure(table, config);
+    case 'histogram':
+      return histogramFigure(table, config, columns);
+    case 'box':
+      return boxFigure(table, config, columns);
+    case 'heatmap':
+      return heatmapFigure(table, config, columns);
+    case 'scatter':
+      return scatterFigure(table, config, columns, useWebGL);
+    default:
+      return groupedFigure(table, config, columns, useWebGL);
+  }
+}
+
+/** Axis for the values of a column. Categories keep the order the query put them in. */
+function dimensionAxis(column: ChartColumn | undefined, values: readonly Cell[], title: string | undefined): Partial<LayoutAxis> {
+  const axis: Partial<LayoutAxis> = { title: { text: title } };
+  if (column?.kind === 'numeric') return { ...axis, type: 'linear' };
+  if (column?.kind === 'datetime') return { ...axis, type: 'date' };
+  return { ...axis, type: 'category', showgrid: false, categoryorder: 'array', categoryarray: [...new Set(values)] };
+}
+
+interface Series {
+  name: string;
+  value: Cell;
+  rows: number[];
+  /** Whether it adds up the series that are too small to show */
+  isMerged: boolean;
+}
+
+/** The rows of every series, in the order of their size where the query ranks them. */
+function splitSeries(table: ArrowTable): Series[] {
+  const values = cells(table, 'series');
+  const merged = cells(table, 'merged');
+  const positions = cells(table, 'series_position');
+  const groups = new Map<Cell, Series>();
+  values.forEach((value, row) => {
+    // Merged series have no value, like rows whose value is missing
+    const key = positions.length > 0 ? positions[row] : value;
+    const isMerged = typeof merged[row] === 'number';
+    const group = groups.get(key) ?? { name: isMerged ? `Other (${count(Number(merged[row]))})` : String(label(value)), value, rows: [], isMerged };
+    group.rows.push(row);
+    groups.set(key, group);
+  });
+  return positions.length > 0 ? [...groups].sort(([a], [b]) => Number(a) - Number(b)).map(([, group]) => group) : [...groups.values()];
+}
+
+function groupedFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[], useWebGL: boolean): ChartFigure {
+  const xColumn = columns.find(({ name }) => name === config.x);
+  const xs = cells(table, 'x').map(label);
+  const ys = cells(table, 'y');
+  const groups: Series[] = config.series
+    ? splitSeries(table)
+    : [{ name: measureLabel(config), value: null, rows: xs.map((_, row) => row), isMerged: false }];
+  const seriesKind = columns.find(({ name }) => name === config.series)?.kind;
+  // Categories go by size, dates and numbers have an order of their own
+  if (seriesKind !== 'category') groups.sort((a, b) => Number(a.isMerged) - Number(b.isMerged) || compareCells(a.value, b.value));
+  const isBar = config.type === 'bar';
+  const isStacked = config.stacked && groups.length > 1;
+  const isHorizontal = isBar && config.horizontal;
+
+  const data = groups.map(({ name, rows, isMerged }): Data => {
+    const x = rows.map((row) => xs[row]);
+    const y = rows.map((row) => ys[row]);
+    const color = isMerged ? OTHER_COLOR : undefined;
+    if (isBar) return { type: 'bar', name, orientation: isHorizontal ? 'h' : 'v', x: isHorizontal ? y : x, y: isHorizontal ? x : y, marker: { color } };
+    const isArea = config.type === 'area';
+    return {
+      type: !isArea && useWebGL && table.numRows > WEBGL_MIN_POINTS ? 'scattergl' : 'scatter',
+      name,
+      mode: rows.length > 60 || isArea ? 'lines' : 'lines+markers',
+      line: { width: 2, color },
+      x,
+      y,
+      ...(isArea ? (isStacked ? { stackgroup: 'all' } : { fill: 'tozeroy' }) : {}),
+    };
+  });
+
+  const categoryAxis = dimensionAxis(xColumn, xs, config.xTitle || config.x);
+  const valueAxis: Partial<LayoutAxis> = { title: { text: config.yTitle || measureLabel(config) }, type: config.logScale ? 'log' : 'linear' };
+  const notes: string[] = [];
+  const xTotal = Number(cells(table, 'x_total')[0] ?? 0);
+  const shown = new Set(xs).size;
+  if (xColumn?.kind === 'category') {
+    if (xTotal > shown) notes.push(`Showing the ${count(shown)} largest of ${count(xTotal)} values of ${config.x}`);
+  } else if (xTotal > table.numRows) {
+    notes.push(`Showing a sample of ${count(table.numRows)} of ${count(xTotal)} points`);
+  }
+  const seriesTotal = Number(cells(table, 'series_total')[0] ?? 0);
+  const named = groups.filter(({ isMerged }) => !isMerged).length;
+  if (seriesTotal > named) {
+    notes.push(`Showing the ${named} largest of ${count(seriesTotal)} values of ${config.series}${named < groups.length ? ', the rest as Other' : ''}`);
+  }
+
+  return {
+    data,
+    notes,
+    layout: {
+      // Unlike 'stack', this puts negative values below the axis instead of on top of others
+      barmode: isStacked ? 'relative' : 'group',
+      hovermode: isBar ? 'closest' : 'x unified',
+      xaxis: isHorizontal ? valueAxis : categoryAxis,
+      // Horizontal bars read from the top down
+      yaxis: isHorizontal ? { ...categoryAxis, autorange: 'reversed' } : valueAxis,
+    },
+  };
+}
+
+function pieFigure(table: ArrowTable, config: ChartConfig): ChartFigure {
+  const merged = cells(table, 'merged');
+  const labels = cells(table, 'x').map((value, row) => (merged[row] === null ? label(value) : `Other (${count(Number(merged[row]))})`));
+  const excluded = Number(cells(table, 'excluded')[0] ?? 0);
+  return {
+    data: [{
+      type: 'pie',
+      labels,
+      values: cells(table, 'y'),
+      sort: false,
+      direction: 'clockwise',
+      hole: 0.45,
+      textinfo: 'label+percent',
+      textposition: 'auto',
+      automargin: true,
+      marker: { colors: labels.map((_, i) => (merged[i] === null ? PALETTE[i % PALETTE.length] : OTHER_COLOR)) },
+    }],
+    layout: { showlegend: config.showLegend ?? false },
+    notes: excluded > 0 ? [`Leaving out ${count(excluded)} values of ${config.x} without a positive ${measureLabel(config)}`] : [],
+  };
+}
+
+function histogramFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[]): ChartFigure {
+  const uppers = cells(table, 'upper').map(Number);
+  const width = uppers.length > 1 ? uppers[1] - uppers[0] : 1;
+  // A bin holds the values above its lower edge up to and including its upper
+  // edge, so whole numbers 1 to 5 fill (0, 5] and are drawn from 0.5 to 5.5
+  const isInteger = /INT/.test(columns.find(({ name }) => name === config.x)?.type ?? '');
+  const centers = uppers.map((upper) => upper - width / 2 + (isInteger ? 0.5 : 0));
+  const round = (value: number) => Number(value.toPrecision(12)).toLocaleString('en-US', { maximumFractionDigits: 6 });
+  const ranges = uppers.map((upper) => {
+    if (isInteger && width === 1) return round(upper);
+    return `${round(upper - width + (isInteger ? 1 : 0))} – ${round(upper)}`;
+  });
+  return {
+    data: [{
+      type: 'bar',
+      name: config.x,
+      x: centers,
+      y: cells(table, 'y'),
+      width,
+      customdata: ranges,
+      hovertemplate: '%{customdata}: %{y:,} rows<extra></extra>',
+    }],
+    layout: {
+      bargap: 0.04,
+      xaxis: { title: { text: config.xTitle || config.x }, type: 'linear' },
+      yaxis: { title: { text: config.yTitle || AGGREGATE_LABELS.count }, type: config.logScale ? 'log' : 'linear' },
+    },
+    notes: [],
+  };
+}
+
+function boxFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[]): ChartFigure {
+  const xs = cells(table, 'x').map(label);
+  const xColumn = columns.find(({ name }) => name === config.x);
+  const total = Number(cells(table, 'x_total')[0] ?? 0);
+  const trace = {
+    type: 'box' as const,
+    name: config.y,
+    x: xs,
+    q1: cells(table, 'q1'),
+    median: cells(table, 'q2'),
+    q3: cells(table, 'q3'),
+    mean: cells(table, 'mean'),
+    lowerfence: cells(table, 'lower'),
+    upperfence: cells(table, 'upper'),
+  };
+  return {
+    data: [trace],
+    layout: {
+      showlegend: false,
+      xaxis: config.x ? dimensionAxis(xColumn, xs, config.xTitle || config.x) : { visible: false },
+      yaxis: { title: { text: config.yTitle || config.y }, type: config.logScale ? 'log' : 'linear' },
+    },
+    notes: total > xs.length ? [`Showing the ${count(xs.length)} most frequent of ${count(total)} values of ${config.x}`] : [],
+  };
+}
+
+function heatmapFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[]): ChartFigure {
+  // Categories stay in the query's order; dates and numbers go in their own
+  const axisValues = (values: Cell[], name: string | undefined): Cell[] => {
+    const unique = [...new Set(values)];
+    const kind = columns.find((column) => column.name === name)?.kind;
+    return kind === 'category' ? unique : unique.sort(compareCells);
+  };
+  const xs = cells(table, 'x').map(label);
+  const series = cells(table, 'series').map(label);
+  const xValues = axisValues(xs, config.x);
+  const yValues = axisValues(splitSeries(table).map(({ value }) => label(value)), config.series);
+  const columnOf = new Map(xValues.map((value, i) => [value, i]));
+  const rowOf = new Map(yValues.map((value, i) => [value, i]));
+  const z: Cell[][] = yValues.map(() => xValues.map(() => null));
+  cells(table, 'y').forEach((value, row) => {
+    z[rowOf.get(series[row])!][columnOf.get(xs[row])!] = value;
+  });
+
+  const notes: string[] = [];
+  const xTotal = Number(cells(table, 'x_total')[0] ?? 0);
+  const seriesTotal = Number(cells(table, 'series_total')[0] ?? 0);
+  if (xTotal > xValues.length) notes.push(`Showing the ${count(xValues.length)} largest of ${count(xTotal)} values of ${config.x}`);
+  if (seriesTotal > yValues.length) notes.push(`Showing the ${count(yValues.length)} largest of ${count(seriesTotal)} values of ${config.series}`);
+  return {
+    data: [{
+      type: 'heatmap',
+      x: xValues.map(String),
+      y: yValues.map(String),
+      z,
+      colorscale: 'Viridis',
+      hoverongaps: false,
+      colorbar: { title: { text: measureLabel(config), side: 'right' } },
+      hovertemplate: `${config.x}: %{x}<br>${config.series}: %{y}<br>${measureLabel(config)}: %{z:,}<extra></extra>`,
+    }],
+    layout: {
+      showlegend: false,
+      xaxis: { title: { text: config.xTitle || config.x }, type: 'category' },
+      yaxis: { title: { text: config.yTitle || config.series }, type: 'category', autorange: 'reversed' },
+    },
+    notes,
+  };
+}
+
+function scatterFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[], useWebGL: boolean): ChartFigure {
+  const xColumn = columns.find(({ name }) => name === config.x);
+  const isColorNumeric = columns.find(({ name }) => name === config.series)?.kind === 'numeric';
+  const xs = cells(table, 'x').map(label);
+  const ys = cells(table, 'y');
+  const colorValues = cells(table, 'series');
+  const sizes = cells(table, 'size').map((size) => Math.max(0, Number(size ?? 0)));
+  const largest = sizes.reduce((max, size) => Math.max(max, size), 0);
+
+  const groups = config.series && !isColorNumeric
+    ? splitSeries(table).sort((a, b) => b.rows.length - a.rows.length)
+    : [{ name: config.y, rows: xs.map((_, row) => row) }];
+  const named = groups.slice(0, PALETTE.length);
+  const rest = groups.slice(PALETTE.length);
+
+  const trace = (name: string | undefined, rows: number[], color?: string): Data => ({
+    type: useWebGL && table.numRows > WEBGL_MIN_POINTS ? 'scattergl' : 'scatter',
+    mode: 'markers',
+    name,
+    x: rows.map((row) => xs[row]),
+    y: rows.map((row) => ys[row]),
+    marker: {
+      opacity: 0.7,
+      color: isColorNumeric ? rows.map((row) => Number(colorValues[row])) : color,
+      ...(isColorNumeric && { colorscale: 'Viridis', showscale: true, colorbar: { title: { text: config.series } } }),
+      // Marker area grows with the value, up to 28 pixels across
+      ...(largest > 0
+        ? { size: rows.map((row) => sizes[row]), sizemode: 'area', sizeref: (2 * largest) / 28 ** 2, sizemin: 3 }
+        : { size: 6 }),
+    },
+  });
+
+  const total = Number(cells(table, 'x_total')[0] ?? 0);
+  return {
+    data: [
+      ...named.map(({ name, rows }) => trace(name, rows)),
+      ...(rest.length > 0 ? [trace(`Other (${count(rest.length)})`, rest.flatMap(({ rows }) => rows), OTHER_COLOR)] : []),
+    ],
+    layout: {
+      hovermode: 'closest',
+      xaxis: dimensionAxis(xColumn, xs, config.xTitle || config.x),
+      yaxis: { title: { text: config.yTitle || config.y }, type: config.logScale ? 'log' : 'linear' },
+    },
+    notes: total > table.numRows ? [`Showing a random sample of ${count(table.numRows)} of ${count(total)} points`] : [],
+  };
+}

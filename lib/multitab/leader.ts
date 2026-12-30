@@ -10,9 +10,11 @@
  */
 
 import * as duckdb from '@duckdb/duckdb-wasm';
+import { toIpc } from '@/lib/arrowValues';
 import { logger } from '@/lib/logger';
-import { SqlRequest, SqlResponse, DEFAULT_MULTITAB_CONFIG, PendingQuery, QueryCancelledError } from './types';
+import { SqlRequest, SqlResponse, DEFAULT_MULTITAB_CONFIG, DatabaseHandedOverError, PendingQuery, QueryCancelledError } from './types';
 import type { DuckDatabase, DuckConnection } from '@/lib/types';
+import { runScript, untilAborted, type ScriptOptions } from '@/lib/scriptRunner';
 import { toErrorMessage } from '@/lib/utils';
 
 // =============================================================================
@@ -22,6 +24,12 @@ import { toErrorMessage } from '@/lib/utils';
 let db: DuckDatabase | null = null;
 let isOpfsSupported = false;
 const connectionPool = new Map<MessagePort, DuckConnection>();
+/** Stops the scripts of client tabs, by request id. */
+const clientScripts = new Map<string, AbortController>();
+/** Every script that runs on this tab's database or waits for its turn to write. */
+const activeScripts = new Set<{ stop: () => void; settled: Promise<void> }>();
+/** How long closing the database waits for work to end. Shorter than another tab waits to take over. */
+const STOP_TIMEOUT_MS = 5000;
 let writeQueue = Promise.resolve();
 
 // =============================================================================
@@ -36,6 +44,8 @@ let writeQueue = Promise.resolve();
 export function setLeaderDatabase(dbInstance: DuckDatabase | null, opfsSupported: boolean): void {
   db = dbInstance;
   isOpfsSupported = opfsSupported;
+  // Writes that never got an answer from the previous database must not hold up this one
+  if (dbInstance) writeQueue = Promise.resolve();
   logger.info(dbInstance
     ? `Leader DuckDB set (OPFS: ${isOpfsSupported ? 'enabled' : 'disabled'})`
     : 'Leader DuckDB cleared');
@@ -194,8 +204,7 @@ async function streamArrowResults(
       ipcBuffer = (arrowTable as any).serialize();
     } else {
       // Fallback for DuckDB tables that don't have serialize method
-      const { tableToIPC } = await import('apache-arrow');
-      const buffer = tableToIPC(arrowTable as any);
+      const buffer = toIpc(arrowTable as any);
       ipcBuffer = buffer instanceof ArrayBuffer ? buffer : (buffer as any).buffer || buffer;
     }
     
@@ -298,20 +307,70 @@ async function streamJsonResults(
 
 /**
  * Simple mutex to serialize write operations
- * This ensures writes are executed in order while allowing concurrent reads
+ * This ensures writes are executed in order while allowing concurrent reads.
+ * Do not nest calls: the inner one would wait for the outer one forever.
+ * @param signal - Gives up waiting for the turn when it aborts; `fn` is not called then
  */
-async function writeMutex<T>(fn: () => Promise<T>): Promise<T> {
+export async function writeMutex<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   const previous = writeQueue;
   let resolve!: () => void;
   
   writeQueue = new Promise(r => (resolve = r));
   
   try {
-    await previous;
+    await (signal ? untilAborted(previous, signal) : previous);
     return await fn();
   } finally {
-    resolve();
+    // Whoever gave up waiting still leaves those behind to wait for the ones in front
+    void previous.then(resolve);
   }
+}
+
+// =============================================================================
+// SCRIPTS
+// =============================================================================
+
+/**
+ * Run a script on this tab's database. Scripts that write take turns with all
+ * other writes.
+ */
+export function executeScript(statements: readonly string[], { mode, signal, onResult }: ScriptOptions): Promise<void> {
+  const database = db;
+  if (!database) return Promise.reject(new Error('Leader DuckDB not initialized'));
+
+  // Aborted by the caller, or because this tab gives up the database
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) abort();
+  signal.addEventListener('abort', abort);
+
+  const run = () => runScript(database, statements, { signal: controller.signal, onResult });
+  const script = mode === 'rw' ? writeMutex(run, controller.signal) : run();
+  return new Promise((resolve, reject) => {
+    const entry = {
+      settled: script.catch(() => {}),
+      stop: () => {
+        // A database that is being closed may never answer
+        reject(new DatabaseHandedOverError());
+        abort();
+      }
+    };
+    activeScripts.add(entry);
+    script.then(resolve, reject).finally(() => {
+      activeScripts.delete(entry);
+      signal.removeEventListener('abort', abort);
+    });
+  });
+}
+
+/** Stop all scripts and wait for other writes, so that closing the database cuts nothing off. */
+export async function stopWork(): Promise<void> {
+  const scripts = [...activeScripts];
+  scripts.forEach(({ stop }) => stop());
+  await Promise.race([
+    Promise.all([writeQueue, ...scripts.map(({ settled }) => settled)]),
+    new Promise((resolve) => setTimeout(resolve, STOP_TIMEOUT_MS))
+  ]);
 }
 
 // =============================================================================
@@ -336,6 +395,48 @@ function cleanupClientConnection(port: MessagePort): void {
 }
 
 /**
+ * Make a local file readable to queries under `name`
+ */
+export async function registerFile(name: string, file: File): Promise<void> {
+  if (!db) {
+    throw new Error('Leader DuckDB not initialized');
+  }
+  await db.registerFileHandle(name, file, duckdb.DuckDBDataProtocol.BROWSER_FILEREADER, true);
+}
+
+/**
+ * Release a registered file
+ */
+export async function dropFile(name: string): Promise<void> {
+  await db?.dropFile(name);
+}
+
+/**
+ * Run a client tab's script, sending each statement's result as it finishes
+ */
+async function handleBroadcastScript(
+  request: Extract<SqlRequest, {type: 'script'}>,
+  channel: BroadcastChannel
+): Promise<void> {
+  const controller = new AbortController();
+  clientScripts.set(request.id, controller);
+  try {
+    await executeScript(request.statements, {
+      mode: request.mode,
+      signal: controller.signal,
+      onResult: ({ table, duration, truncated }) => channel.postMessage({
+        type: 'query_response',
+        id: request.id,
+        ok: true,
+        statement: { ipc: toIpc(table), duration, truncated }
+      })
+    });
+  } finally {
+    clientScripts.delete(request.id);
+  }
+}
+
+/**
  * Handle query messages coming via BroadcastChannel (instead of MessagePort)
  */
 export async function handleBroadcastQuery(queryData: any, channel: BroadcastChannel): Promise<void> {
@@ -349,7 +450,20 @@ export async function handleBroadcastQuery(queryData: any, channel: BroadcastCha
   
   try {
     if (request.type === 'cancel') {
-      // For now, cancellation is not implemented for broadcast queries
+      // Only scripts can be interrupted; other queries run to completion
+      clientScripts.get(request.id)?.abort();
+      return;
+    }
+
+    if (request.type !== 'sql') {
+      if (request.type === 'script') {
+        await handleBroadcastScript(request, channel);
+      } else if (request.type === 'register_file') {
+        await registerFile(request.name, request.file);
+      } else {
+        await dropFile(request.name);
+      }
+      channel.postMessage({ type: 'query_response', id: request.id, ok: true, done: true });
       return;
     }
     
@@ -456,8 +570,7 @@ async function streamArrowResultsBroadcast(
         ipcBuffer = (result as any).serialize();
       } else {
         // Fallback for DuckDB tables that don't have serialize method
-        const { tableToIPC } = await import('apache-arrow');
-        const buffer = tableToIPC(result as any);
+        const buffer = toIpc(result as any);
         ipcBuffer = buffer instanceof ArrayBuffer ? buffer : (buffer as any).buffer || buffer;
       }
       

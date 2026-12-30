@@ -18,20 +18,22 @@ import {
 } from '@/components/ui/Select';
 import { Button } from '@/components/ui/Button';
 import { ScrollArea } from '@/components/ui/ScrollArea';
+import type { CustomTypes } from '@/lib/dataImport';
 import {
   detectFileSchema,
+  sampleWithTypes,
   validateTypeConversion,
   DUCKDB_TYPES,
   type SchemaPreviewData,
-  type ColumnInfo,
-  type TypeOverride
+  type ColumnInfo
 } from '@/lib/schemaDetection';
-import { executeReadQuery } from '@/lib/durableOperations';
+import { formatRowCount } from '@/lib/utils';
+
+const SAMPLE_ROWS = 20;
 
 interface SchemaPreviewInlineProps {
-  fileName: string;
-  fileExtension: string;
-  onImport: (columns: ColumnInfo[], typeOverrides: TypeOverride[]) => void;
+  file: File;
+  onImport: (types: CustomTypes) => void;
   onCancel: () => void;
 }
 
@@ -43,14 +45,22 @@ interface ColumnTypeState {
   isModified: boolean;
 }
 
+function toCustomTypes(columnStates: readonly ColumnTypeState[]): CustomTypes {
+  return {
+    columnNames: columnStates.map(({ column }) => column.column_name),
+    overrides: columnStates
+      .filter((state) => state.isModified)
+      .map(({ column, selectedType }) => ({ columnName: column.column_name, newType: selectedType })),
+  };
+}
+
 export const SchemaPreviewInline: React.FC<SchemaPreviewInlineProps> = ({
-  fileName,
-  fileExtension,
+  file,
   onImport,
   onCancel
 }) => {
   const [schemaData, setSchemaData] = useState<SchemaPreviewData | null>(null);
-  const [convertedSampleData, setConvertedSampleData] = useState<Record<string, any>[] | null>(null);
+  const [convertedSampleData, setConvertedSampleData] = useState<Record<string, string | null>[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [columnStates, setColumnStates] = useState<ColumnTypeState[]>([]);
@@ -60,7 +70,7 @@ export const SchemaPreviewInline: React.FC<SchemaPreviewInlineProps> = ({
     setError(null);
 
     try {
-      const data = await detectFileSchema(fileName, fileExtension, 20);
+      const data = await detectFileSchema(file, SAMPLE_ROWS);
       setSchemaData(data);
 
       const initialStates: ColumnTypeState[] = data.columns.map((column) => ({
@@ -77,60 +87,23 @@ export const SchemaPreviewInline: React.FC<SchemaPreviewInlineProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [fileName, fileExtension]);
+  }, [file]);
 
   const getConvertedSampleData = useCallback(async () => {
-    if (!schemaData || !fileName) return;
+    if (!schemaData) return;
 
     try {
-      // Build the read function based on file extension
-      let readFunction: string;
-      switch (fileExtension.toLowerCase()) {
-        case 'csv':
-          readFunction = `read_csv_auto('${fileName}')`;
-          break;
-        case 'parquet':
-          readFunction = `read_parquet('${fileName}')`;
-          break;
-        case 'json':
-        case 'jsonl':
-        case 'ndjson':
-          readFunction = `read_json_auto('${fileName}', maximum_object_size = 104857600)`;
-          break;
-        case 'xlsx':
-          readFunction = `read_xlsx('${fileName}', header=true)`;
-          break;
-        default:
-          throw new Error(`Unsupported file extension: ${fileExtension}`);
-      }
-
-      // Build SELECT query with CAST operations for modified columns
-      const selectClauses = columnStates.map((state) => {
-        if (state.isModified) {
-          // Use TRY_CAST to handle conversion errors gracefully
-          return `TRY_CAST("${state.column.column_name}" AS ${state.selectedType}) AS "${state.column.column_name}"`;
-        } else {
-          return `"${state.column.column_name}"`;
-        }
-      });
-
-      const convertQuery = `SELECT ${selectClauses.join(', ')} FROM ${readFunction} LIMIT 20`;
-      const result = await executeReadQuery(convertQuery);
-      const convertedData: Record<string, any>[] = (result as any).toArray();
-      
-      setConvertedSampleData(convertedData);
+      setConvertedSampleData(await sampleWithTypes(file, toCustomTypes(columnStates), SAMPLE_ROWS));
     } catch (error) {
       console.error('Failed to get converted sample data:', error);
       // Fall back to original sample data if conversion fails
       setConvertedSampleData(schemaData.sampleData);
     }
-  }, [schemaData, columnStates, fileName, fileExtension]);
+  }, [schemaData, columnStates, file]);
 
   useEffect(() => {
-    if (fileName) {
-      loadSchemaData();
-    }
-  }, [fileName, fileExtension, loadSchemaData]);
+    loadSchemaData();
+  }, [loadSchemaData]);
 
   // Update converted sample data when column states change
   useEffect(() => {
@@ -184,29 +157,22 @@ export const SchemaPreviewInline: React.FC<SchemaPreviewInlineProps> = ({
     );
   };
 
-  const handleImport = () => {
-    const typeOverrides: TypeOverride[] = columnStates
-      .filter((state) => state.isModified)
-      .map((state) => ({ columnName: state.column.column_name, newType: state.selectedType }));
-
-    const columns = columnStates.map((s) => s.column);
-    onImport(columns, typeOverrides);
-  };
+  const modifiedCount = columnStates.filter((state) => state.isModified).length;
 
   return (
-    <div className="mt-6 border rounded-lg p-4 bg-muted/20">
+    <div className="border rounded-lg p-4 bg-muted/20">
       <div className="flex items-center justify-between mb-4">
         <div>
           <h3 className="text-lg font-semibold">Schema Preview</h3>
           <p className="text-sm text-muted-foreground">
-            Review and customize column types for {fileName}
-            {schemaData?.rowCount ? ` • ${schemaData.rowCount.toLocaleString()} rows` : ''}
+            Review and customize column types for {file.name}
+            {schemaData?.rowCount ? ` • ${formatRowCount(schemaData.rowCount)}` : ''}
           </p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" onClick={onCancel}>Cancel</Button>
-          <Button onClick={handleImport} disabled={loading || !!error}>
-            Import with Custom Types
+          <Button onClick={() => onImport(toCustomTypes(columnStates))} disabled={loading || !!error}>
+            {modifiedCount === 0 ? 'Import' : `Import with ${modifiedCount} changed ${modifiedCount === 1 ? 'type' : 'types'}`}
           </Button>
         </div>
       </div>
@@ -237,7 +203,7 @@ export const SchemaPreviewInline: React.FC<SchemaPreviewInlineProps> = ({
         <div className="space-y-6">
           <div>
             <h4 className="text-md font-medium mb-3">Column Types</h4>
-            <ScrollArea className="h-96 border rounded-md">
+            <ScrollArea className="border rounded-md [&>[data-radix-scroll-area-viewport]]:max-h-96">
               <Table className="text-xs">
                 <TableHeader>
                   <TableRow>
@@ -263,7 +229,8 @@ export const SchemaPreviewInline: React.FC<SchemaPreviewInlineProps> = ({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {DUCKDB_TYPES.map((type) => (
+                            {/* The detected type may carry parameters, such as DECIMAL(18,3) */}
+                            {[...new Set<string>([state.column.column_type, ...DUCKDB_TYPES])].map((type) => (
                               <SelectItem key={type} value={type}>
                                 {type}
                               </SelectItem>
@@ -298,7 +265,7 @@ export const SchemaPreviewInline: React.FC<SchemaPreviewInlineProps> = ({
           {convertedSampleData && convertedSampleData.length > 0 && (
             <div>
               <h4 className="text-md font-medium mb-3">Sample Data</h4>
-              <ScrollArea className="h-96 border rounded-md">
+              <ScrollArea className="border rounded-md [&>[data-radix-scroll-area-viewport]]:max-h-96">
                 <Table className="text-xs">
                   <TableHeader>
                     <TableRow>

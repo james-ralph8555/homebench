@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { useInstrumentPanel } from '@/hooks/useInstrumentPanel';
+import { useMemoryUsage } from '@/hooks/useMemoryUsage';
 import { MemoryUsageBar } from './MemoryUsageBar';
 import { Button } from './ui/Button';
 import { GitHubIcon } from './icons';
@@ -33,6 +34,7 @@ export const InstrumentPanel: React.FC<InstrumentPanelProps> = ({
   } = useInstrumentPanel();
 
   const [showMemoryTooltip, setShowMemoryTooltip] = useState(false);
+  const memoryUsage = useMemoryUsage();
 
   // Format database size
   const formatSize = (bytes: number | null): string => {
@@ -164,7 +166,7 @@ export const InstrumentPanel: React.FC<InstrumentPanelProps> = ({
               <div className="flex items-center space-x-2 cursor-help">
                 <span className="text-muted-foreground">Memory</span>
                 <div className="w-8 h-2 bg-gray-200 dark:bg-gray-700 rounded-full">
-                  <div className="h-2 bg-blue-500 rounded-full" style={{ width: '45%' }} />
+                  <div className="h-2 bg-blue-500 rounded-full" style={{ width: `${memoryUsage?.percentage ?? 0}%` }} />
                 </div>
               </div>
               

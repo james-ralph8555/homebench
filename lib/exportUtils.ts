@@ -1,4 +1,5 @@
 import { logger } from '@/lib/logger';
+import { asSubquery, isSubquery } from './sqlText';
 import type { 
   ExportFormat as TypedExportFormat, 
   ExportBuffer, 
@@ -25,29 +26,25 @@ export async function exportQueryAsFile(
     // Remove trailing semicolon from sqlQuery to avoid syntax errors
     const cleanQuery = sqlQuery.trim().replace(/;+$/, '');
     
-    // Remove comments and check if the query contains non-SELECT statements
-    // These cannot be wrapped in COPY() syntax
-    const queryWithoutComments = cleanQuery.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
-    const isNonSelectQuery = /\b(CREATE|INSERT|UPDATE|DELETE|DROP|ALTER)\s+/i.test(queryWithoutComments);
-    
-    let copyCommand = '';
-    if (isNonSelectQuery) {
-      // For non-SELECT queries, execute them first, then we can't export their "results"
-      // Instead, we should throw an error or handle this case differently
+    // Only queries can be wrapped in COPY() syntax
+    if (!isSubquery(cleanQuery)) {
       throw new Error('Cannot export results of CREATE/INSERT/UPDATE/DELETE statements. Use SELECT queries to export data.');
-    } else {
-      // For SELECT queries, wrap in COPY
-      switch (format) {
-        case 'CSV':
-          copyCommand = `COPY (${cleanQuery}) TO '${tempFileName}' (FORMAT CSV, HEADER);`;
-          break;
-        case 'PARQUET':
-          copyCommand = `COPY (${cleanQuery}) TO '${tempFileName}' (FORMAT PARQUET);`;
-          break;
-        case 'JSON':
-          copyCommand = `COPY (${cleanQuery}) TO '${tempFileName}' (FORMAT JSON, ARRAY true);`;
-          break;
-      }
+    }
+    
+    // Selecting from the query tells repeated column names apart, which JSON needs,
+    // and lets COPY accept statements like SUMMARIZE
+    const source = `(SELECT * FROM ${asSubquery(cleanQuery)})`;
+    let copyCommand = '';
+    switch (format) {
+      case 'CSV':
+        copyCommand = `COPY ${source} TO '${tempFileName}' (FORMAT CSV, HEADER);`;
+        break;
+      case 'PARQUET':
+        copyCommand = `COPY ${source} TO '${tempFileName}' (FORMAT PARQUET);`;
+        break;
+      case 'JSON':
+        copyCommand = `COPY ${source} TO '${tempFileName}' (FORMAT JSON, ARRAY true);`;
+        break;
     }
     
     try {

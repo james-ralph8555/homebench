@@ -1,3 +1,7 @@
+import type { Table as ArrowTable } from 'apache-arrow';
+import { toTextRows } from './arrowValues';
+import { readFunction, selectWithTypes } from './dataFormats';
+import { withDataFile, type CustomTypes } from './dataImport';
 import { executeReadQuery } from './durableOperations';
 
 export interface ColumnInfo {
@@ -11,7 +15,8 @@ export interface ColumnInfo {
 
 export interface SchemaPreviewData {
   columns: ColumnInfo[];
-  sampleData: Record<string, any>[];
+  /** Rows by column name, as display text */
+  sampleData: Record<string, string | null>[];
   rowCount?: number;
 }
 
@@ -66,59 +71,34 @@ export const DUCKDB_TYPES = [
   'STRUCT'
 ] as const;
 
-export type DuckDBType = typeof DUCKDB_TYPES[number];
-
 /**
  * Get schema information and sample data from a file without creating a table
  */
 export async function detectFileSchema(
-  fileName: string, 
-  fileExtension: string,
+  file: File, 
   sampleRows: number = 10
 ): Promise<SchemaPreviewData> {
-  try {
-    let readFunction: string;
-    let extraOptions = '';
-    
-    // Determine the appropriate DuckDB read function
-    switch (fileExtension.toLowerCase()) {
-      case 'csv':
-        readFunction = `read_csv_auto('${fileName}')`;
-        break;
-      case 'parquet':
-        readFunction = `read_parquet('${fileName}')`;
-        break;
-      case 'json':
-      case 'jsonl':
-      case 'ndjson':
-        readFunction = `read_json_auto('${fileName}', maximum_object_size = 104857600)`;
-        break;
-      case 'xlsx':
-        readFunction = `read_xlsx('${fileName}', header=true)`;
-        break;
-      default:
-        throw new Error(`Unsupported file extension: ${fileExtension}`);
-    }
+  return withDataFile(file, async (registeredName) => {
+    const source = readFunction(registeredName);
     
     // Get column information using DESCRIBE
-    const describeQuery = `DESCRIBE SELECT * FROM ${readFunction}`;
+    const describeQuery = `DESCRIBE SELECT * FROM ${source}`;
     const schemaResult = await executeReadQuery(describeQuery);
     const columns: ColumnInfo[] = (schemaResult as any).toArray();
     
     // Get sample data (limit to avoid memory issues)
-    const sampleQuery = `SELECT * FROM ${readFunction} LIMIT ${sampleRows}`;
-    const sampleResult = await executeReadQuery(sampleQuery);
-    const sampleData: Record<string, any>[] = (sampleResult as any).toArray();
+    const sampleQuery = `SELECT * FROM ${source} LIMIT ${sampleRows}`;
+    const sampleData = toTextRows((await executeReadQuery(sampleQuery)) as ArrowTable);
     
     // Optionally get row count for smaller files (skip for performance on large files)
     let rowCount: number | undefined;
     try {
       // Only get count for files that are likely small enough to count quickly
-      if (fileExtension.toLowerCase() === 'parquet' || sampleData.length < sampleRows) {
-        const countQuery = `SELECT COUNT(*) as total_rows FROM ${readFunction}`;
+      if (source.startsWith('read_parquet') || sampleData.length < sampleRows) {
+        const countQuery = `SELECT COUNT(*) as total_rows FROM ${source}`;
         const countResult = await executeReadQuery(countQuery);
         const countData = (countResult as any).toArray();
-        rowCount = countData[0]?.total_rows;
+        rowCount = Number(countData[0]?.total_rows);
       }
     } catch (error) {
       console.warn('Could not get row count:', error);
@@ -130,10 +110,19 @@ export async function detectFileSchema(
       sampleData,
       rowCount
     };
-  } catch (error: any) {
-    console.error('Schema detection failed:', error);
-    throw new Error(`Failed to detect schema: ${error.message}`);
-  }
+  });
+}
+
+/** The first rows of a file with the chosen column types applied */
+export async function sampleWithTypes(
+  file: File,
+  { columnNames, overrides }: CustomTypes,
+  sampleRows: number
+): Promise<SchemaPreviewData['sampleData']> {
+  return withDataFile(file, async (registeredName) => {
+    const result = await executeReadQuery(`${selectWithTypes(registeredName, columnNames, overrides)} LIMIT ${sampleRows}`);
+    return toTextRows(result as ArrowTable);
+  });
 }
 
 /**
@@ -228,106 +217,4 @@ export function validateTypeConversion(
   } catch (error) {
     return { isValid: false, warning: `Validation error: ${error}` };
   }
-}
-
-/**
- * Generate SQL for creating a table with custom column types
- */
-export function generateCustomTableSQL(
-  tableName: string,
-  fileName: string,
-  fileExtension: string,
-  typeOverrides: TypeOverride[]
-): string {
-  let readFunction: string;
-  
-  switch (fileExtension.toLowerCase()) {
-    case 'csv':
-      readFunction = `read_csv_auto('${fileName}')`;
-      break;
-    case 'parquet':
-      readFunction = `read_parquet('${fileName}')`;
-      break;
-    case 'json':
-    case 'jsonl':
-    case 'ndjson':
-      readFunction = `read_json_auto('${fileName}', maximum_object_size = 104857600)`;
-      break;
-    case 'xlsx':
-      readFunction = `read_xlsx('${fileName}', header=true)`;
-      break;
-    default:
-      throw new Error(`Unsupported file extension: ${fileExtension}`);
-  }
-  
-  if (typeOverrides.length === 0) {
-    // No type overrides, use auto-detection
-    return `CREATE OR REPLACE TABLE "${tableName}" AS SELECT * FROM ${readFunction}`;
-  }
-  
-  // Generate SELECT with CAST functions for overridden types
-  const castExpressions = typeOverrides.map(override => 
-    `CAST("${override.columnName}" AS ${override.newType}) AS "${override.columnName}"`
-  );
-  
-  // For columns not in typeOverrides, select them as-is
-  // We'll need to get the column list first, but for now create a parameterized version
-  const selectClause = castExpressions.length > 0 
-    ? `SELECT *, ${castExpressions.join(', ')}`
-    : 'SELECT *';
-    
-  return `CREATE OR REPLACE TABLE "${tableName}" AS ${selectClause} FROM ${readFunction}`;
-}
-
-/**
- * Generate more sophisticated SQL that handles partial casting
- * This version tries to cast each column individually and falls back gracefully
- */
-export function generateRobustCustomTableSQL(
-  tableName: string,
-  fileName: string,
-  fileExtension: string,
-  columns: ColumnInfo[],
-  typeOverrides: TypeOverride[]
-): string {
-  let readFunction: string;
-  
-  switch (fileExtension.toLowerCase()) {
-    case 'csv':
-      readFunction = `read_csv_auto('${fileName}')`;
-      break;
-    case 'parquet':
-      readFunction = `read_parquet('${fileName}')`;
-      break;
-    case 'json':
-    case 'jsonl': 
-    case 'ndjson':
-      readFunction = `read_json_auto('${fileName}', maximum_object_size = 104857600)`;
-      break;
-    case 'xlsx':
-      readFunction = `read_xlsx('${fileName}', header=true)`;
-      break;
-    default:
-      throw new Error(`Unsupported file extension: ${fileExtension}`);
-  }
-  
-  if (typeOverrides.length === 0) {
-    return `CREATE OR REPLACE TABLE "${tableName}" AS SELECT * FROM ${readFunction}`;
-  }
-  
-  // Create a map for quick lookup of type overrides
-  const overrideMap = new Map(typeOverrides.map(o => [o.columnName, o.newType]));
-  
-  // Generate SELECT clause with appropriate casting
-  const selectClauses = columns.map(col => {
-    const override = overrideMap.get(col.column_name);
-    if (override) {
-      // Use TRY_CAST for safer casting that returns NULL on failure instead of erroring
-      return `TRY_CAST("${col.column_name}" AS ${override}) AS "${col.column_name}"`;
-    } else {
-      return `"${col.column_name}"`;
-    }
-  });
-  
-  return `CREATE OR REPLACE TABLE "${tableName}" AS SELECT ${selectClauses.join(', ')} FROM ${readFunction}`;
 }

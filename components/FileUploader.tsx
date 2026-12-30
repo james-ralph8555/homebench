@@ -1,326 +1,177 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
-import { FolderIcon } from './icons';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, CircleAlert, FileUp, Link, LoaderCircle, Sparkles } from 'lucide-react';
 import { useDuckDB } from '@/contexts/DuckDBContext';
-import { markTableAsUploaded } from '@/lib/tableMetadataStore';
-import { createTableFromFile, createTableFromFileWithSchema } from '@/lib/durableOperations';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import { Label } from '@/components/ui/Label';
+import { Switch } from '@/components/ui/Switch';
+import type { DataImport, ImportJob } from '@/hooks/useDataImport';
+import { ACCEPTED_FILES } from '@/lib/dataFormats';
+import { cn, formatRowCount } from '@/lib/utils';
 import { SchemaPreviewInline } from './SchemaPreviewInline';
-import type { TypeOverride, ColumnInfo } from '@/lib/schemaDetection';
-import { logger } from '@/lib/logger';
-import { toErrorMessage } from '@/lib/utils';
 
 interface FileUploaderProps {
-  onFileUploaded?: (fileName: string) => void;
-  onSchemaPreviewShow?: () => void;
-  onSchemaPreviewHide?: () => void;
+  imports: DataImport;
+  onPreview: (tableName: string) => void;
+  onQuery: (tableName: string) => void;
+  onVisualize: (tableName: string) => void;
 }
 
-export const FileUploader: React.FC<FileUploaderProps> = ({ onFileUploaded, onSchemaPreviewShow, onSchemaPreviewHide }) => {
-  const { db, isReady, initializationStage, multiTabStatus } = useDuckDB();
-  const [message, setMessage] = useState<string>('');
-  const [isUploading, setIsUploading] = useState<boolean>(false);
-  const [isDragOver, setIsDragOver] = useState<boolean>(false);
-  const [showSchemaPreview, setShowSchemaPreview] = useState<boolean>(false);
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  // Inline schema preview state is managed within SchemaPreviewInline
+export const FileUploader: React.FC<FileUploaderProps> = ({ imports, onPreview, onQuery, onVisualize }) => {
+  const { isReady, initializationStage } = useDuckDB();
+  const { importFiles, importText, importUrl, importSampleData, jobs, reviews, finishReview, reviewTypes, setReviewTypes } = imports;
+  const [address, setAddress] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileUpload = async (file: File, useSchemaPreview = true) => {
-    // File uploads require direct database access for file registration
-    // Only leader tabs have this capability
-    if (!isReady) {
-      if (multiTabStatus?.role === 'client') {
-        setMessage('File uploads must be done from the original tab that has the database. Please switch to that tab to upload files.');
-      } else if (initializationStage === 'loading') {
-        setMessage('Database is still loading. Please wait a moment and try again.');
-      } else if (initializationStage === 'error') {
-        setMessage('Database failed to initialize. Please refresh the page.');
-      } else {
-        setMessage('Database not ready. Please refresh the page.');
-      }
-      return;
-    }
+  // Paste files, or cells copied from a spreadsheet, anywhere on this page
+  useEffect(() => {
+    if (!isReady) return;
+    const handlePaste = (event: ClipboardEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('input, textarea, [contenteditable="true"]')) return;
+      const files = Array.from(event.clipboardData?.files ?? []);
+      const text = event.clipboardData?.getData('text/plain') ?? '';
+      if (files.length > 0) importFiles(files);
+      else if (text.trim()) importText(text);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [isReady, importFiles, importText]);
 
-    // Validate file size (4GB limit for WebAssembly)
-    if (file.size > 4 * 1024 * 1024 * 1024) {
-      setMessage('File too large. Maximum file size is 4GB due to WebAssembly limitations.');
-      return;
-    }
-    
-    // Validate file type
-    const fileExt = file.name.split('.').pop()?.toLowerCase() || '';
-    if (!['csv', 'parquet', 'json', 'jsonl', 'ndjson', 'xlsx'].includes(fileExt)) {
-      setMessage(`Unsupported file type: ${fileExt}. Supported types: CSV, Parquet, JSON, Excel (.xlsx)`);
-      return;
-    }
-
-    if (useSchemaPreview) {
-      // Show schema preview dialog
-      try {
-        setMessage(`Preparing schema preview for ${file.name}...`);
-        await registerFile(file, fileExt);
-        setPendingFile(file);
-        setShowSchemaPreview(true);
-        onSchemaPreviewShow?.();
-        setMessage(''); // Clear message since dialog will handle UI
-      } catch (error: any) {
-        setMessage(`Error preparing schema preview: ${error.message}`);
-      }
-    } else {
-      // Direct import (existing flow)
-      await performDirectImport(file, fileExt);
-    }
-  };
-
-  const registerFile = async (file: File, fileExt: string) => {
-    if (!db) throw new Error('Database not initialized');
-    
-    // Dynamic import to get DuckDB constants
-    const duckdb = await import('@duckdb/duckdb-wasm');
-    
-    // Check if file is already registered and unregister it
-    try {
-      await db.dropFile(file.name);
-      logger.debug(`Dropped existing file registration: ${file.name}`);
-    } catch {
-      // File wasn't registered, that's fine
-    }
-    
-    // Register the file handle with DuckDB
-    await db.registerFileHandle(
-      file.name,
-      file,
-      duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
-      true // Make the file persistent within the session
-    );
-  };
-
-  const performDirectImport = async (file: File, fileExt: string) => {
-    setIsUploading(true);
-    const startTime = performance.now();
-    
-    try {
-      setMessage(`Preparing to upload ${file.name}...`);
-      
-      await registerFile(file, fileExt);
-      
-      setMessage(`Creating table from ${file.name}...`);
-      
-      // Use sanitized table name (remove file extension and special chars)
-      const tableName = file.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_]/g, '_');
-      
-      // Use durable operation to create table with guaranteed persistence
-      const result = await createTableFromFile(tableName, file.name, fileExt);
-      
-      if (!result.success) {
-        throw new Error(toErrorMessage(result.error) || 'Failed to create table from file');
-      }
-
-      // Mark this table as an uploaded file in metadata store
-      await markTableAsUploaded(tableName, file.name);
-
-      const duration = performance.now() - startTime;
-      const rowsText = result.rowsAffected ? ` (${result.rowsAffected} rows)` : '';
-      
-      setMessage(`Successfully loaded ${file.name} as table "${tableName}"${rowsText} in ${duration.toFixed(0)}ms`);
-      logger.info(`Table "${tableName}" created from ${file.name} with durable persistence in ${duration.toFixed(2)}ms`);
-      
-      onFileUploaded?.(tableName);
-    } catch (e: any) {
-      const duration = performance.now() - startTime;
-      let errorMsg = `Error loading ${file.name}: ${e.message}`;
-      
-      // Provide helpful error messages for common issues
-      if (e.message.includes('TransactionContext') || e.message.includes('File is not opened in write mode')) {
-        errorMsg = `Database write capability corrupted with ${file.name}. This usually happens after interrupted uploads. The system attempted automatic recovery. If the issue persists, refresh the page or clear OPFS data and try again.`;
-      } else if (e.message.includes('maximum_object_size')) {
-        errorMsg = `File ${file.name} is too large for DuckDB to process. Try a smaller file or convert to Parquet format.`;
-      }
-      
-      setMessage(errorMsg);
-      logger.error(`File upload failed after ${duration.toFixed(2)}ms:`, e);
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const handleSchemaImport = async (columns: ColumnInfo[], typeOverrides: TypeOverride[]) => {
-    if (!pendingFile) return;
-    
-    setIsUploading(true);
-    setShowSchemaPreview(false);
-    onSchemaPreviewHide?.();
-    const startTime = performance.now();
-    
-    try {
-      const fileExt = pendingFile.name.split('.').pop()?.toLowerCase() || '';
-      const tableName = pendingFile.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_]/g, '_');
-      
-      setMessage(`Creating table with custom schema from ${pendingFile.name}...`);
-      
-      // Use the advanced function with schema support
-      const result = await createTableFromFileWithSchema(
-        tableName,
-        pendingFile.name,
-        fileExt,
-        columns,
-        typeOverrides
-      );
-      
-      if (!result.success) {
-        throw new Error(toErrorMessage(result.error) || 'Failed to create table from file');
-      }
-
-      // Mark this table as an uploaded file in metadata store
-      await markTableAsUploaded(tableName, pendingFile.name);
-
-      const duration = performance.now() - startTime;
-      const rowsText = result.rowsAffected ? ` (${result.rowsAffected} rows)` : '';
-      
-      let successMessage = `Successfully loaded ${pendingFile.name} as table "${tableName}"${rowsText} in ${duration.toFixed(0)}ms`;
-      
-      // Add warnings if any casting issues occurred
-      if (result.castWarnings && result.castWarnings.length > 0) {
-        successMessage += `\n\nWarnings:\n${result.castWarnings.join('\n')}`;
-      }
-      
-      setMessage(successMessage);
-      logger.info(`Table "${tableName}" created from ${pendingFile.name} with custom schema in ${duration.toFixed(2)}ms`);
-      
-      onFileUploaded?.(tableName);
-    } catch (e: any) {
-      const duration = performance.now() - startTime;
-      setMessage(`Error loading ${pendingFile.name} with custom schema: ${e.message}`);
-      logger.error(`Schema-based file upload failed after ${duration.toFixed(2)}ms:`, e);
-    } finally {
-      setIsUploading(false);
-      setPendingFile(null);
-      // No-op
-    }
-  };
-
-  const handleSchemaCancel = () => {
-    setShowSchemaPreview(false);
-    onSchemaPreviewHide?.();
-    setPendingFile(null);
-    setMessage('Upload cancelled');
-  };
-
-  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      await handleFileUpload(file, true); // Always use schema preview
-    }
-  };
-
-  const handleDrop = async (event: React.DragEvent<HTMLDivElement>) => {
+  const handleUrlSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    setIsDragOver(false);
-    
-    const files = event.dataTransfer.files;
-    if (files.length > 0) {
-      await handleFileUpload(files[0], true); // Always use schema preview
-    }
+    importUrl(address.trim());
+    setAddress('');
   };
 
-
-  const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setIsDragOver(true);
-  };
-
-  const handleDragLeave = () => {
-    setIsDragOver(false);
-  };
-
-  const handleClick = () => {
-    fileInputRef.current?.click();
-  };
-
-  const isClientTab = multiTabStatus?.role === 'client';
-  const isDisabled = isUploading || !isReady || isClientTab;
+  const review = reviews[0];
 
   return (
-    <>
-      <div className="w-full stable-container">
-        <div
-          className={`
-            border-2 border-dashed rounded-lg p-6 text-center transition-colors
-            ${isDragOver && !isDisabled
-              ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' 
-              : isDisabled
-              ? 'border-gray-300 dark:border-gray-600 opacity-60'
-              : 'border-gray-300 dark:border-gray-600 hover:border-blue-400 dark:hover:border-blue-500 cursor-pointer'
-            }
-            ${isDisabled ? 'pointer-events-none' : ''}
-          `}
-          style={{ minHeight: '180px' }}
-          onDrop={handleDrop}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onClick={handleClick}
+    <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <button
+          type="button"
+          disabled={!isReady}
+          onClick={() => fileInputRef.current?.click()}
+          className="flex min-h-44 flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-6 text-center transition-colors enabled:hover:border-foreground/40 enabled:hover:bg-accent/40 disabled:opacity-60"
         >
-          <input
-            ref={fileInputRef}
-            type="file"
-            onChange={handleFileChange}
-            accept=".csv,.parquet,.json,.jsonl,.ndjson,.xlsx"
-            className="hidden"
-            disabled={isDisabled}
-          />
-          
-          <div className="space-y-3">
-            <div className="text-gray-400 flex justify-center">
-              <FolderIcon />
+          <FileUp className="h-7 w-7 text-muted-foreground" />
+          <span className="font-medium">
+            {isReady ? 'Drop files anywhere, or click to choose'
+              : initializationStage === 'error' ? 'The database failed to start. Reload the page to try again.'
+              : 'Starting the database…'}
+          </span>
+          <span className="text-sm text-muted-foreground">
+            CSV, TSV, Parquet, JSON, Excel or a DuckDB database. You can also paste cells from a spreadsheet.
+          </span>
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={ACCEPTED_FILES}
+          className="hidden"
+          onChange={(event) => {
+            importFiles(Array.from(event.target.files ?? []));
+            // Lets the same file be chosen again
+            event.target.value = '';
+          }}
+        />
+
+        <div className="flex flex-col justify-between gap-4 rounded-lg border p-4">
+          <form onSubmit={handleUrlSubmit} className="space-y-1.5">
+            <Label htmlFor="import-url">Import from a URL</Label>
+            <div className="flex gap-2">
+              <Input
+                id="import-url"
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
+                placeholder="https://example.com/data.parquet"
+                inputMode="url"
+                className="h-9"
+              />
+              <Button type="submit" variant="secondary" disabled={!isReady || !address.trim()}>
+                <Link className="h-4 w-4" /> Import
+              </Button>
             </div>
+            <p className="text-xs text-muted-foreground">Your browser downloads the file directly from that server.</p>
+          </form>
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-lg font-medium">
-                {isUploading 
-                  ? 'Processing file...' 
-                  : !isReady 
-                  ? 'Database Loading...' 
-                  : isClientTab 
-                  ? 'Upload from main tab' 
-                  : 'Upload your data file'}
-              </p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                {!isReady 
-                  ? 'Please wait for database to initialize' 
-                  : isClientTab 
-                  ? 'Switch to the main tab to upload files' 
-                  : 'Drag and drop or click to select CSV, Parquet, JSON, or Excel files'}
-              </p>
+              <p className="text-sm font-medium">No data at hand?</p>
+              <p className="text-xs text-muted-foreground">Explore with 5,000 generated café orders.</p>
             </div>
+            <Button variant="secondary" onClick={importSampleData} disabled={!isReady}>
+              <Sparkles className="h-4 w-4" /> Load sample data
+            </Button>
           </div>
-        </div>
-        
-        {/* Unified flow: file selection leads to inline schema preview */}
-        
-        <div className="mt-4 stable-container" style={{ minHeight: message || isUploading ? 'auto' : '0px' }}>
-          {(message || isUploading) && (
-            <div className="p-3 rounded-md bg-gray-50 dark:bg-gray-800">
-              {isUploading && (
-                <div className="flex items-center gap-3 mb-2">
-                  <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary"></div>
-                  <span className="text-sm font-medium">Processing...</span>
-                </div>
-              )}
-              {message && <p className="text-sm whitespace-pre-line">{message}</p>}
-            </div>
-          )}
+          <div className="flex items-center justify-between gap-3 border-t pt-3">
+            <Label htmlFor="review-types" className="font-normal">Review column types before importing files</Label>
+            <Switch id="review-types" checked={reviewTypes} onCheckedChange={setReviewTypes} />
+          </div>
         </div>
       </div>
 
-      {/* Inline Schema Preview */}
-      {showSchemaPreview && pendingFile && (
+      {jobs.length > 0 && (
+        <ul className="divide-y rounded-lg border" aria-label="Imports">
+          {jobs.map((job) => (
+            <ImportRow key={job.id} job={job} onPreview={onPreview} onQuery={onQuery} onVisualize={onVisualize} />
+          ))}
+        </ul>
+      )}
+
+      {review && (
         <SchemaPreviewInline
-          fileName={pendingFile.name}
-          fileExtension={pendingFile.name.split('.').pop()?.toLowerCase() || ''}
-          onImport={handleSchemaImport}
-          onCancel={handleSchemaCancel}
+          key={review.id}
+          file={review.file}
+          onImport={(types) => finishReview(review, types)}
+          onCancel={() => finishReview(review, null)}
         />
       )}
-    </>
+    </div>
   );
 };
+
+interface ImportRowProps extends Pick<FileUploaderProps, 'onPreview' | 'onQuery' | 'onVisualize'> {
+  job: ImportJob;
+}
+
+const ImportRow: React.FC<ImportRowProps> = ({ job, onPreview, onQuery, onVisualize }) => (
+  <li className="space-y-1 px-3 py-2 text-sm">
+    {job.status !== 'done' && (
+      <div className="flex items-start gap-2">
+        {job.status === 'error'
+          ? <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+          : <LoaderCircle className={cn('mt-0.5 h-4 w-4 shrink-0 text-muted-foreground', job.status === 'running' && 'animate-spin')} />}
+        <div className="min-w-0">
+          <span className="break-all font-medium">{job.label}</span>
+          <p className={cn('whitespace-pre-line break-words text-xs', job.status === 'error' ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground')}>
+            {job.detail ?? (job.status === 'queued' ? 'Waiting' : 'Importing')}
+          </p>
+        </div>
+      </div>
+    )}
+    {job.tables.map((table) => (
+      <div key={table.name} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Check className="h-4 w-4 shrink-0 text-green-600 dark:text-green-400" />
+        <span className="font-medium">{table.name}</span>
+        <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+          {table.rowCount !== undefined && `${formatRowCount(table.rowCount)} `}
+          {table.replaced ? 'replaced from' : 'from'} <span className="break-all">{job.label}</span>
+          {table.warnings.map((warning) => (
+            <span key={warning} className="block text-amber-700 dark:text-amber-400">{warning}</span>
+          ))}
+        </span>
+        <span className="flex gap-1">
+          <Button size="sm" variant="ghost" onClick={() => onPreview(table.name)}>Preview</Button>
+          <Button size="sm" variant="ghost" onClick={() => onQuery(table.name)}>Query</Button>
+          <Button size="sm" variant="ghost" onClick={() => onVisualize(table.name)}>Chart</Button>
+        </span>
+      </div>
+    ))}
+  </li>
+);

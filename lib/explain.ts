@@ -1,5 +1,5 @@
 import { Table as ArrowTable } from 'apache-arrow'
-import { executeReadQuery, executeReadQuerySequence } from '@/lib/durableOperations'
+import { executeReadQuerySequence, executeScript } from '@/lib/durableOperations'
 
 export type PlanNode = {
   name: string
@@ -88,16 +88,21 @@ function findRoot(json: any): PlanNode | undefined {
   return undefined
 }
 
-export async function getExplain(sql: string, analyze: boolean): Promise<ExplainResult> {
+export async function getExplain(sql: string, analyze: boolean, signal: AbortSignal): Promise<ExplainResult> {
   const trimmed = sql.trim()
   if (!trimmed) return { text: '' }
 
   // Build DuckDB-compatible EXPLAIN statements
   const explainSql = analyze ? `EXPLAIN ANALYZE ${trimmed}` : `EXPLAIN ${trimmed}`
 
-  // 1) Text plan
-  const textTable = await executeReadQuery(explainSql)
-  const text = tableToPlanText(textTable as ArrowTable)
+  // 1) Text plan. Analyzing executes the statement, so it runs like a script:
+  // it can be stopped, and waits for its turn if it writes.
+  let text = ''
+  await executeScript([explainSql], { signal, onResult: ({ table }) => { text = tableToPlanText(table) } })
+
+  // Asking for the plan again would run the analyzed statement a second time,
+  // which repeats its side effects
+  if (analyze) return { text }
 
   // 2) JSON plan (best-effort, fallback if not supported)
   try {

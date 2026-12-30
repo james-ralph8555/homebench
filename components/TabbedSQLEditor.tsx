@@ -1,11 +1,14 @@
 'use client';
 
 import React, { useState, useCallback, useRef } from 'react';
-import { SQLEditor } from './SQLEditor';
+import { GripHorizontal } from 'lucide-react';
+import { SQLEditor, type ErrorMarker, type RunTarget, type SQLEditorHandle } from './SQLEditor';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/Tabs';
 import { Button } from '@/components/ui/Button';
-import { XIcon, PlusIcon, GripVerticalIcon } from './icons';
+import { XIcon, PlusIcon } from './icons';
+import type { SchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { getPreference, setPreference } from '@/lib/queryStore';
+import { toast } from '@/lib/toast';
 
 interface SQLTab {
   id: string;
@@ -23,10 +26,24 @@ type EditorState = {
 interface TabbedSQLEditorProps {
   value: string;
   onChange: (value: string) => void;
+  /**
+   * A query to show without overwriting anything: in the tab that already holds
+   * it, in the current tab if that is empty, otherwise in a new tab.
+   */
+  queryToOpen: { sql: string; label?: string } | null;
+  onQueryOpened: () => void;
   className?: string;
+  catalog: Pick<SchemaCatalog, 'tables' | 'functions'>;
+  theme: 'light' | 'dark';
+  errorMarker?: ErrorMarker | null;
+  onRun: (target: RunTarget) => void;
+  onSave: () => void;
+  onSelectionChange?: (hasSelection: boolean) => void;
   useMobilePlaceholder?: boolean;
   /** Called with `true` while edits are not yet persisted, `false` once they are. */
   onSavingChange?: (pending: boolean) => void;
+  /** The editor of the visible tab. A prop instead of `ref` because next/dynamic does not forward refs. */
+  handleRef?: React.Ref<SQLEditorHandle>;
 }
 
 // Persisted editor state key
@@ -34,9 +51,9 @@ const PREF_KEY = 'editorState';
 // Delay after the last edit before writing to IndexedDB
 const SAVE_DELAY_MS = 300;
 
-// Latest editor state for this page session. The editor unmounts whenever the
-// Query Editor tab is hidden; remounting from this snapshot avoids restoring an
-// older IndexedDB copy over what was just typed.
+// Latest editor state for this page session. Should the editor remount, starting
+// from this snapshot avoids restoring an older IndexedDB copy over what was
+// just typed.
 let sessionEditorState: EditorState | null = null;
 
 // Synchronous backup of edits not yet confirmed in IndexedDB. Written when the
@@ -78,21 +95,33 @@ function clearPendingEdits(): void {
 export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
   value,
   onChange,
+  queryToOpen,
+  onQueryOpened,
   className = '',
+  catalog,
+  theme,
+  errorMarker,
+  onRun,
+  onSave,
+  onSelectionChange,
   useMobilePlaceholder,
-  onSavingChange
+  onSavingChange,
+  handleRef
 }) => {
   const [tabs, setTabs] = useState<SQLTab[]>(() =>
     sessionEditorState?.tabs ?? [{ id: '1', label: 'Query 1', content: value }]
   );
   const [activeTab, setActiveTab] = useState<string>(() => sessionEditorState?.activeTabId ?? '1');
   const [nextTabId, setNextTabId] = useState(() => sessionEditorState?.nextTabId ?? 2);
-  const [height, setHeight] = useState(360);
-  const [isResizing, setIsResizing] = useState(false);
-  const resizeRef = useRef<HTMLDivElement>(null);
-  const startYRef = useRef<number>(0);
-  const startHeightRef = useRef<number>(0);
+  const [height, setHeight] = useState(300);
+  const [resizeStart, setResizeStart] = useState<{ y: number; height: number } | null>(null);
+  const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  // The tab that was opened for typing; its editor takes the focus once it exists
+  const [autoFocusTabId, setAutoFocusTabId] = useState<string | null>(null);
   const isHydratedRef = useRef<boolean>(false);
+  // The same as state, for the effect that has to wait for it
+  const [isHydrated, setIsHydrated] = useState(false);
   const userEditedRef = useRef<boolean>(false);
   const activeTabRef = useRef<string>(activeTab);
   const lastUserEditRef = useRef<string | null>(null);
@@ -106,6 +135,11 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
   // Keep a ref to current active tab for effects that must not depend on it
   React.useEffect(() => {
     activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  // With many tabs the strip scrolls
+  React.useEffect(() => {
+    tabListRef.current?.querySelector('[data-state=active]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activeTab]);
 
   // Latest committed editor state; saves read it when they run, so a save
@@ -187,6 +221,7 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
     // Remount within this page session: state was initialized from the snapshot
     if (sessionEditorState) {
       isHydratedRef.current = true;
+      setIsHydrated(true);
       return;
     }
     let cancelled = false;
@@ -225,6 +260,7 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
       } finally {
         if (!cancelled) {
           isHydratedRef.current = true;
+          setIsHydrated(true);
           // Edits made before hydration were not scheduled for saving, and
           // recovered edits still need to reach IndexedDB
           if (userEditedRef.current || pendingEdits) scheduleSave();
@@ -253,6 +289,8 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
     const tab = tabs.find(t => t.id === tabId);
     if (tab) {
       setActiveTab(tabId);
+      // Arrow keys move through the tab list and must not end up in the editor
+      setAutoFocusTabId(null);
       onChange(tab.content);
       scheduleSave();
     }
@@ -270,24 +308,56 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
     scheduleSave();
   }, [activeTab, onChange, scheduleSave]);
 
-  const addNewTab = useCallback(() => {
+  const addNewTab = useCallback((content = '', label = `Query ${nextTabId}`) => {
     const newTab: SQLTab = {
       id: nextTabId.toString(),
-      label: `Query ${nextTabId}`,
-      content: ''
+      label,
+      content
     };
     setTabs(prev => [...prev, newTab]);
     setNextTabId(prev => prev + 1);
     setActiveTab(newTab.id);
-    onChange('');
+    setAutoFocusTabId(newTab.id);
+    onChange(content);
     scheduleSave();
   }, [nextTabId, onChange, scheduleSave]);
 
-  const closeTab = useCallback((tabId: string, e: React.MouseEvent) => {
+  const renameTab = useCallback((tabId: string, label: string) => {
+    setRenamingTabId(null);
+    const trimmed = label.trim();
+    if (!trimmed) return;
+    setTabs(prev => prev.map(tab => (tab.id === tabId ? { ...tab, label: trimmed } : tab)));
+    scheduleSave();
+  }, [scheduleSave]);
+
+  const openQuery = useCallback((sql: string, label?: string) => {
+    const existing = tabs.find(tab => tab.content.trim() === sql.trim());
+    if (existing) {
+      handleTabChange(existing.id);
+      return;
+    }
+    const current = tabs.find(tab => tab.id === activeTab);
+    if (!current || current.content.trim()) {
+      addNewTab(sql, label);
+      return;
+    }
+    handleTabContentChange(sql);
+    if (label) renameTab(current.id, label);
+  }, [tabs, activeTab, addNewTab, handleTabChange, handleTabContentChange, renameTab]);
+
+  // Restoring the saved tabs would replace a query opened before that
+  React.useEffect(() => {
+    if (!isHydrated || !queryToOpen) return;
+    openQuery(queryToOpen.sql, queryToOpen.label);
+    onQueryOpened();
+  }, [isHydrated, queryToOpen, openQuery, onQueryOpened]);
+
+  const closeTab = useCallback((tabId: string, e: React.SyntheticEvent) => {
     e.stopPropagation();
     if (tabs.length <= 1) return; // Don't close the last tab
     
     const tabIndex = tabs.findIndex(t => t.id === tabId);
+    const closedTab = tabs[tabIndex];
     const newTabs = tabs.filter(t => t.id !== tabId);
     setTabs(newTabs);
     
@@ -297,62 +367,67 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
       const nextActiveTab = newTabs[nextActiveIndex];
       setActiveTab(nextActiveTab.id);
       onChange(nextActiveTab.content);
+      // Closing with the keyboard removes the focused element
+      setAutoFocusTabId(e.type === 'keydown' ? nextActiveTab.id : null);
     }
     scheduleSave();
+
+    if (closedTab.content.trim()) {
+      toast({
+        title: `Closed ${closedTab.label}`,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            setTabs(prev => [...prev.slice(0, tabIndex), closedTab, ...prev.slice(tabIndex)]);
+            setActiveTab(closedTab.id);
+            onChange(closedTab.content);
+            scheduleSave();
+          }
+        }
+      });
+    }
   }, [tabs, activeTab, onChange, scheduleSave]);
 
 
   // Resize functionality
-  const handleMouseMove = useCallback((e: MouseEvent) => {
-    if (!isResizing) return;
-    
-    const deltaY = e.clientY - startYRef.current;
-    const newHeight = Math.max(100, Math.min(800, startHeightRef.current + deltaY));
-    setHeight(newHeight);
-  }, [isResizing]);
-
-  const handleMouseUp = useCallback(() => {
-    setIsResizing(false);
-    document.removeEventListener('mousemove', handleMouseMove);
-    document.removeEventListener('mouseup', handleMouseUp);
-    document.body.style.cursor = '';
-    document.body.style.userSelect = '';
-  }, [handleMouseMove]);
-
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    setIsResizing(true);
-    startYRef.current = e.clientY;
-    startHeightRef.current = height;
-    
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    document.body.style.cursor = 'ns-resize';
-    document.body.style.userSelect = 'none';
-  }, [height, handleMouseMove, handleMouseUp]);
-
-  // Cleanup event listeners
-  React.useEffect(() => {
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-  }, [handleMouseMove, handleMouseUp]);
-
-  const currentTab = tabs.find(t => t.id === activeTab);
+  const resizeTo = (newHeight: number) => setHeight(Math.max(100, Math.min(800, newHeight)));
 
   return (
     <div className={`${className}`}>
       <Tabs value={activeTab} onValueChange={handleTabChange}>
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center flex-1 min-w-0 mr-2 overflow-x-auto bg-muted rounded-md p-1 scrollbar-thin scrollbar-track-transparent scrollbar-thumb-gray-300 dark:scrollbar-thumb-gray-600">
-              <TabsList className="flex-nowrap whitespace-nowrap w-max justify-start bg-transparent p-0">
-                {tabs.map((tab) => (
+              <TabsList ref={tabListRef} className="h-8 flex-nowrap whitespace-nowrap w-max justify-start bg-transparent p-0">
+                {tabs.map((tab) => tab.id === renamingTabId ? (
+                  <input
+                    key={tab.id}
+                    autoFocus
+                    defaultValue={tab.label}
+                    aria-label={`New name for ${tab.label}`}
+                    size={Math.max(8, tab.label.length)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onBlur={(e) => renameTab(tab.id, e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      // Keep the tab list from treating typed keys as navigation
+                      e.stopPropagation();
+                      if (e.key === 'Escape') e.currentTarget.value = tab.label;
+                      if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                    }}
+                    className="h-7 flex-shrink-0 rounded-sm border border-input bg-background px-2 text-sm text-foreground outline-none"
+                  />
+                ) : (
                   <TabsTrigger
                     key={tab.id}
                     value={tab.id}
+                    onDoubleClick={() => setRenamingTabId(tab.id)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) closeTab(tab.id, e);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Delete') closeTab(tab.id, e);
+                      if (e.key === 'F2') setRenamingTabId(tab.id);
+                    }}
+                    title="Double-click to rename"
                     className="group relative px-3 pr-6 py-1.5 whitespace-nowrap flex-shrink-0"
                   >
                     {tab.label}
@@ -377,11 +452,12 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
               </TabsList>
           </div>
           <Button
-            onClick={addNewTab}
+            onClick={() => addNewTab()}
             variant="ghost"
             size="sm"
             className="px-2 py-1 h-8 flex-shrink-0"
             title="Add new tab"
+            aria-label="Add new tab"
           >
             <PlusIcon size={16} />
           </Button>
@@ -389,24 +465,49 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
 
         {tabs.map((tab) => (
           <TabsContent key={tab.id} value={tab.id} className="mt-0">
-            <div className="relative overflow-hidden rounded-none">
-              <SQLEditor
-                value={tab.content}
-                onChange={handleTabContentChange}
-                style={{ height: `${height}px` }}
-                useMobilePlaceholder={useMobilePlaceholder}
-              />
-              {/* Resize handle */}
-              <div
-                ref={resizeRef}
-                className={`absolute bottom-0 left-0 right-0 h-3 cursor-ns-resize flex items-center justify-center group hover:bg-gray-200/50 dark:hover:bg-gray-700/50 transition-colors ${
-                  isResizing ? 'bg-gray-300/70 dark:bg-gray-600/70' : ''
-                }`}
-                onMouseDown={handleMouseDown}
-                title="Drag to resize editor"
-              >
-                <GripVerticalIcon size={14} className="text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-300" />
-              </div>
+            <SQLEditor
+              // The previous editor can unmount after the new one mounted, and must not clear its ref
+              ref={tab.id === activeTab ? handleRef : null}
+              value={tab.content}
+              onChange={handleTabContentChange}
+              catalog={catalog}
+              theme={theme}
+              height={height}
+              autoFocus={tab.id === autoFocusTabId}
+              errorMarker={errorMarker}
+              onRun={onRun}
+              onSave={onSave}
+              onSelectionChange={onSelectionChange}
+              useMobilePlaceholder={useMobilePlaceholder}
+            />
+            {/* Resize handle. Capturing the pointer keeps the drag going outside of it. */}
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize editor"
+              aria-valuenow={height}
+              aria-valuemin={100}
+              aria-valuemax={800}
+              tabIndex={0}
+              className={`h-3 cursor-ns-resize touch-none flex items-center justify-center rounded-b-md text-muted-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none transition-colors ${
+                resizeStart ? 'bg-accent' : ''
+              }`}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setResizeStart({ y: e.clientY, height });
+              }}
+              onPointerMove={(e) => {
+                if (resizeStart) resizeTo(resizeStart.height + e.clientY - resizeStart.y);
+              }}
+              onLostPointerCapture={() => setResizeStart(null)}
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                e.preventDefault();
+                resizeTo(height + (e.key === 'ArrowDown' ? 20 : -20));
+              }}
+              title="Drag to resize editor"
+            >
+              <GripHorizontal className="h-3.5 w-3.5" />
             </div>
           </TabsContent>
         ))}

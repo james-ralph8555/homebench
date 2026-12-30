@@ -16,21 +16,6 @@ export async function executeQuery(sql: string, args?: any[]): Promise<any> {
   return manager.executeQuery(sql, args, 'ro');
 }
 
-
-/**
- * Execute multiple queries in parallel through the multi-tab system
- * Useful for components that need to run several read queries at once
- */
-export async function executeQueries(queries: Array<{sql: string, args?: any[]}>): Promise<any[]> {
-  const manager = DuckDBManager.getInstance();
-  
-  const promises = queries.map(query => 
-    manager.executeQuery(query.sql, query.args, 'ro')
-  );
-  
-  return Promise.all(promises);
-}
-
 /**
  * Execute a streaming query through the multi-tab system
  * Useful for large result sets

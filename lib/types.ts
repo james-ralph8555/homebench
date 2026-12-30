@@ -149,38 +149,6 @@ export interface ExportOptions {
 }
 
 // =============================================================================
-// DATA VISUALIZATION TYPES
-// =============================================================================
-
-/**
- * Row data structure for visualization
- * Using index signature to allow dynamic column access
- */
-export interface DataRow {
-  readonly [columnName: string]: Primitive;
-}
-
-/**
- * Dataset for visualization with metadata
- */
-export interface VisualizationDataset {
-  readonly rows: readonly DataRow[];
-  readonly columnNames: readonly string[];
-  readonly columnTypes: Readonly<Record<string, 'numeric' | 'string' | 'datetime' | 'boolean'>>;
-  readonly rowCount: number;
-}
-
-/**
- * Chart configuration base interface
- */
-export interface BaseChartConfig {
-  readonly type: string;
-  readonly title?: string;
-  readonly showLegend?: boolean;
-  readonly useWebGL?: boolean;
-}
-
-// =============================================================================
 // INITIALIZATION AND PROGRESS TYPES
 // =============================================================================
 
