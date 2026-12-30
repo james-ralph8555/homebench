@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openTestDatabase, type TestDatabase } from '../../test/duckdb';
-import { dataFormat, readFunction, selectWithTypes } from '../dataFormats';
+import { dataFormat } from '../dataFormats';
 import {
   addressSource,
   importComment,
@@ -11,6 +11,7 @@ import {
   remoteFileName,
   tableNameFor,
   toDirectUrl,
+  toTableName,
   withDataFile,
 } from '../dataImport';
 
@@ -103,7 +104,8 @@ describe('withDataFile', () => {
 });
 
 describe('table names', () => {
-  it('derives readable names from file names', () => {
+  it('derives readable names from file and sheet names', () => {
+    expect(toTableName('Plan & Budget v1.2')).toBe('Plan_Budget_v1_2');
     expect(tableNameFor('sales data (1).csv')).toBe('sales_data_1');
     expect(tableNameFor('Año-2024.parquet')).toBe('Año_2024');
     expect(tableNameFor('events.json.gz')).toBe('events');
@@ -164,9 +166,31 @@ describe('importing', () => {
 
   it('warns about values that do not fit the chosen type', async () => {
     const file = new File(['code,n\n1,1\nx2,2\n,3\n'], 'codes.csv');
-    const [table] = await importFile(file, 'codes.csv', { columnNames: ['code', 'n'], overrides: [{ columnName: 'code', newType: 'INTEGER' }] });
+    const [table] = await importFile(file, 'codes.csv', { columns: [{ source: 'code', name: 'code', type: 'INTEGER' }, { source: 'n', name: 'n', type: null }] });
     expect(table.warnings).toEqual(['1 value of "code" could not be read as INTEGER and became NULL']);
     expect(rowsOf('SELECT code FROM codes ORDER BY n')).toEqual([{ code: 1 }, { code: null }, { code: null }]);
+  });
+
+  it('imports again with other names and columns, without leaving the first table behind', async () => {
+    const file = new File(['id,Order "Total",note\n1,5.5,x\n'], 'orders.csv');
+    expect(await importedNames(file)).toEqual(['orders']);
+    database.query('CREATE TABLE totals AS SELECT 42 AS answer');
+    const [table] = await importFile(file, 'orders.csv', {
+      columns: [{ source: 'Order "Total"', name: 'total', type: 'DECIMAL(18,2)' }, { source: 'id', name: 'id', type: null }],
+      tableName: 'totals',
+      replaces: 'orders',
+    });
+    // The name was taken by something else, which stays
+    expect(table).toMatchObject({ name: 'totals_2', rowCount: 1 });
+    expect(rowsOf('SELECT table_name AS name FROM duckdb_tables() ORDER BY name')).toEqual([{ name: 'totals' }, { name: 'totals_2' }]);
+    expect(rowsOf('DESCRIBE totals_2').map(({ column_name, column_type }) => [column_name, column_type])).toEqual([['total', 'DECIMAL(18,2)'], ['id', 'BIGINT']]);
+  });
+
+  it('reads files whose first rows suggest the wrong type', async () => {
+    const lines = ['id,note', ...Array.from({ length: 30_000 }, (_, i) => `${i},${i}`), '30000,done'];
+    const [table] = await importFile(new File([lines.join('\n')], 'late.csv'));
+    expect(table).toMatchObject({ name: 'late', rowCount: 30_001 });
+    expect(rowsOf("SELECT note FROM late WHERE id = 30000")).toEqual([{ note: 'done' }]);
   });
 
   describe('a DuckDB database', () => {
@@ -209,13 +233,6 @@ describe('file formats', () => {
     expect(dataFormat('notes.pdf')).toBeNull();
     expect(dataFormat('constructor')).toBeNull();
     expect(dataFormat('README')).toBeNull();
-  });
-
-  it('escapes quotes in file and column names', () => {
-    expect(readFunction("o'brien.csv")).toBe("read_csv_auto('o''brien.csv')");
-    expect(selectWithTypes('a.parquet', ['id', 'the "x"'], [{ columnName: 'the "x"', newType: 'DATE' }])).toBe(
-      `SELECT "id", TRY_CAST("the ""x""" AS DATE) AS "the ""x""" FROM read_parquet('a.parquet')`
-    );
   });
 });
 

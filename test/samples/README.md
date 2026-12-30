@@ -8,6 +8,7 @@ This directory contains sample datasets for automated browser verification via C
 |------|--------|------|-------------|
 | `employees.csv` | CSV | 10 | Employee records with department and salary |
 | `products.json` | JSON | 10 | Product catalog with pricing and stock |
+| `budget.xlsx` | Excel | 3 sheets | `Plan & Budget`, `Actuals` (an `n/a` among numbers, an empty first note) and `Report` (a title above the table), next to an empty and a hidden sheet |
 
 ## Reference Queries
 

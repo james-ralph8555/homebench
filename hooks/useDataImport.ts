@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { combineTables, type Combination } from '@/lib/combineTables';
 import { dataFormat } from '@/lib/dataFormats';
 import {
   addressSource,
@@ -8,11 +9,17 @@ import {
   findFileProblem,
   importFile,
   importSampleData,
-  importText,
-  type CustomTypes,
   type ImportedTable,
+  type ImportOptions,
 } from '@/lib/dataImport';
+import { readSheets } from '@/lib/importPlan';
 import { formatBytes, toErrorMessage } from '@/lib/utils';
+
+/** A file and what identifies it as the origin of a table */
+export interface ImportSource {
+  file: File;
+  source: string;
+}
 
 export interface ImportJob {
   id: number;
@@ -22,12 +29,17 @@ export interface ImportJob {
   /** Progress while running, the problem after an error */
   detail?: string;
   tables: ImportedTable[];
+  /** Where the data can be read again, once it is there */
+  origin?: ImportSource;
 }
 
-/** A file waiting for its column types to be confirmed */
-export interface TypeReview {
+/** A file to be looked at before it is imported, or imported again */
+export interface ImportReview extends ImportSource {
   id: number;
-  file: File;
+  /** For workbooks with several sheets, the one to import */
+  sheet?: string;
+  /** The table to import it into in place of its current content */
+  replaces?: string;
 }
 
 export interface DataImport {
@@ -37,102 +49,166 @@ export interface DataImport {
   importText: (text: string) => void;
   importSampleData: () => void;
   /** Whether new files go to `reviews` instead of being imported right away */
-  reviewTypes: boolean;
-  setReviewTypes: (review: boolean) => void;
-  reviews: TypeReview[];
-  /** Import a reviewed file with these types, or drop it with `null` */
-  finishReview: (review: TypeReview, types: CustomTypes | null) => void;
+  isReviewing: boolean;
+  setIsReviewing: (review: boolean) => void;
+  reviews: ImportReview[];
+  /** Import a reviewed file this way, or drop it with `null` */
+  finishReview: (review: ImportReview, options: ImportOptions | null) => void;
+  /** Review data again that was imported, or that could not be */
+  adjust: (job: ImportJob, table?: ImportedTable) => void;
+  /** Put tables into one */
+  combine: (combination: Combination, name: string) => Promise<void>;
 }
 
-const REVIEW_TYPES_KEY = 'reviewColumnTypes';
+const REVIEW_KEY = 'reviewColumnTypes';
 
 let nextId = 1;
 
-/** Whether `newer` leaves nothing of `older` to show: the same tables were imported again, or a failure retried. */
-function supersedes(newer: ImportJob, older: ImportJob): boolean {
-  if (older.id === newer.id || newer.status !== 'done') return false;
-  if (older.status === 'error') return older.label === newer.label;
-  return older.status === 'done' && older.tables.every(({ name }) => newer.tables.some((table) => table.name === name));
+/** The jobs without tables that are gone or were imported again, and without those that have nothing left to show. */
+function withoutTables(jobs: readonly ImportJob[], names: ReadonlySet<string>): ImportJob[] {
+  return jobs
+    .map((job) => ({ ...job, tables: job.tables.filter(({ name }) => !names.has(name)) }))
+    .filter((job) => job.status !== 'done' || job.tables.length > 0);
 }
 
-/** Imports data one source at a time. `onFinish` is called for every job that succeeded or failed. */
-export function useDataImport(onFinish: (job: ImportJob) => void): DataImport {
+interface Callbacks {
+  /** Called whenever tables changed. Resolves once the rest of the app knows. */
+  onChange: () => Promise<void>;
+  /** Called with all jobs that ended since the last time, once none is left. */
+  onFinish: (jobs: ImportJob[]) => void;
+}
+
+/** Imports data one source at a time. */
+export function useDataImport({ onChange, onFinish }: Callbacks): DataImport {
   const [jobs, setJobs] = useState<ImportJob[]>([]);
-  const [reviews, setReviews] = useState<TypeReview[]>([]);
-  const [reviewTypes, setReviewTypesState] = useState(false);
-  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const [reviews, setReviews] = useState<ImportReview[]>([]);
+  const [isReviewing, setIsReviewingState] = useState(false);
+  const queue = useRef({ last: Promise.resolve(), waiting: 0, ended: [] as ImportJob[] });
 
   useEffect(() => {
-    setReviewTypesState(localStorage.getItem(REVIEW_TYPES_KEY) === 'true');
+    setIsReviewingState(localStorage.getItem(REVIEW_KEY) === 'true');
   }, []);
 
   const enqueue = useCallback((
     label: string,
-    work: (reportProgress: (detail: string) => void) => Promise<ImportedTable[]>
+    work: (update: (changes: Pick<Partial<ImportJob>, 'detail' | 'origin'>) => void) => Promise<ImportedTable[]>,
+    replaces?: string
   ) => {
     let job: ImportJob = { id: nextId++, label, status: 'queued', tables: [] };
     const update = (changes: Partial<ImportJob>) => {
       job = { ...job, ...changes };
       const updated = job;
-      setJobs((previous) => previous
-        .filter((item) => !supersedes(updated, item))
-        .map((item) => (item.id === updated.id ? updated : item)));
+      setJobs((previous) => previous.map((item) => (item.id === updated.id ? updated : item)));
+    };
+    /** Show the tables in place of earlier versions of them, and of an earlier failure. */
+    const finish = (tables: ImportedTable[]) => {
+      job = { ...job, status: 'done', detail: undefined, tables };
+      const finished = job;
+      const names = new Set([...tables.map(({ name }) => name), ...(replaces === undefined ? [] : [replaces])]);
+      setJobs((previous) => {
+        const others = previous.filter((item) => item.status !== 'error' || item.label !== finished.label);
+        return withoutTables(others, names).map((item) => (item.id === finished.id ? finished : item));
+      });
     };
     setJobs((previous) => [job, ...previous]);
 
-    queueRef.current = queueRef.current.then(async () => {
+    const state = queue.current;
+    state.waiting++;
+    state.last = state.last.then(async () => {
       update({ status: 'running' });
       try {
-        update({ status: 'done', detail: undefined, tables: await work((detail) => update({ detail })) });
+        finish(await work(update));
+        void onChange();
       } catch (error) {
         update({ status: 'error', detail: toErrorMessage(error) });
       }
-      onFinish(job);
+      state.ended.push(job);
+      state.waiting--;
+      if (state.waiting === 0) onFinish(state.ended.splice(0));
     });
-  }, [onFinish]);
+  }, [onChange, onFinish]);
+
+  const enqueueFile = useCallback(({ file, source }: ImportSource, options?: ImportOptions, label = file.name) => {
+    enqueue(label, (update) => {
+      update({ origin: { file, source } });
+      return importFile(file, source, options);
+    }, options?.replaces);
+  }, [enqueue]);
 
   const importFiles = useCallback((files: readonly File[]) => {
     for (const file of files) {
+      const source: ImportSource = { file, source: file.name };
       // A database brings its own column types, and a file with a problem only gets as far as reporting it
-      const isReviewable = dataFormat(file.name) !== 'duckdb' && !findFileProblem(file);
-      if (reviewTypes && isReviewable) {
-        const review: TypeReview = { id: nextId++, file };
-        setReviews((previous) => [...previous, review]);
+      if (!isReviewing || dataFormat(file.name) === 'duckdb' || findFileProblem(file)) {
+        enqueueFile(source);
+      } else if (dataFormat(file.name) === 'xlsx') {
+        readSheets(file).then(
+          (sheets) => setReviews((previous) => [...previous, ...sheets.map(({ name }) => ({ ...source, id: nextId++, sheet: name }))]),
+          // Reports the problem
+          () => enqueueFile(source)
+        );
       } else {
-        enqueue(file.name, () => importFile(file));
+        setReviews((previous) => [...previous, { ...source, id: nextId++ }]);
       }
     }
-  }, [enqueue, reviewTypes]);
+  }, [enqueueFile, isReviewing]);
 
   const importUrl = useCallback((address: string) => {
-    enqueue(address, async (reportProgress) => {
+    enqueue(address, async (update) => {
       const file = await downloadFile(address, (loaded, total) => {
-        reportProgress(`Downloading ${formatBytes(loaded)}${total ? ` of ${formatBytes(total)}` : ''}`);
+        update({ detail: `Downloading ${formatBytes(loaded)}${total ? ` of ${formatBytes(total)}` : ''}` });
       });
-      reportProgress('Creating table');
-      return importFile(file, addressSource(address));
+      const source = addressSource(address);
+      update({ detail: 'Creating table', origin: { file, source } });
+      return importFile(file, source);
     });
   }, [enqueue]);
 
-  const setReviewTypes = useCallback((review: boolean) => {
-    setReviewTypesState(review);
-    localStorage.setItem(REVIEW_TYPES_KEY, String(review));
+  /** Import CSV or tab-separated text, such as cells copied from a spreadsheet. */
+  const importText = useCallback((text: string) => {
+    // Every paste is a source of its own, so it never replaces an earlier one
+    enqueueFile({ file: new File([text], 'pasted_data.csv'), source: `clipboard ${crypto.randomUUID()}` }, undefined, 'Pasted data');
+  }, [enqueueFile]);
+
+  const setIsReviewing = useCallback((review: boolean) => {
+    setIsReviewingState(review);
+    localStorage.setItem(REVIEW_KEY, String(review));
   }, []);
 
-  const finishReview = useCallback(({ id, file }: TypeReview, types: CustomTypes | null) => {
+  const finishReview = useCallback(({ id, file, source, sheet, replaces }: ImportReview, options: ImportOptions | null) => {
     setReviews((previous) => previous.filter((review) => review.id !== id));
-    if (types) enqueue(file.name, () => importFile(file, file.name, types));
-  }, [enqueue]);
+    if (options) enqueueFile({ file, source }, { ...options, read: { ...options.read, sheet }, replaces }, sheet === undefined ? file.name : `${file.name} (${sheet})`);
+  }, [enqueueFile]);
+
+  const adjust = useCallback(({ origin }: ImportJob, table?: ImportedTable) => {
+    if (!origin) return;
+    const review: ImportReview = { ...origin, id: nextId++, sheet: table?.sheet, replaces: table?.name };
+    setReviews((previous) => [review, ...previous.filter(({ file, sheet }) => file !== review.file || sheet !== review.sheet)]);
+  }, []);
+
+  const combine = useCallback(async (combination: Combination, name: string) => {
+    await combineTables(combination, name);
+    await onChange();
+    const gone = new Set(combination.parts.map((table) => table.name));
+    const label = `${gone.size} ${gone.size === 1 ? 'file' : 'files'}`;
+    const table: ImportedTable = { name, replaced: combination.target !== null, warnings: [], notes: [] };
+    setJobs((previous) => [
+      { id: nextId++, label, status: 'done', tables: [table] },
+      ...withoutTables(previous, new Set([...gone, name])),
+    ]);
+  }, [onChange]);
 
   return {
     jobs,
     importFiles,
     importUrl,
-    importText: useCallback((text: string) => enqueue('Pasted data', () => importText(text)), [enqueue]),
+    importText,
     importSampleData: useCallback(() => enqueue('Sample data', importSampleData), [enqueue]),
-    reviewTypes,
-    setReviewTypes,
+    isReviewing,
+    setIsReviewing,
     reviews,
     finishReview,
+    adjust,
+    combine,
   };
 }

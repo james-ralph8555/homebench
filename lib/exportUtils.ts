@@ -4,6 +4,7 @@
  */
 
 import { DuckDBManager } from './duckdbManager';
+import { trimArchive } from './excelFile';
 import { logger } from './logger';
 import { saveBlob } from './saveFile';
 import { asSubquery, isSubquery } from './sqlText';
@@ -44,7 +45,8 @@ export async function exportQueryAsFile(query: string, fileName: string, format:
     // Selecting from the query tells repeated column names apart, which JSON needs,
     // and lets COPY accept statements like SUMMARIZE
     await manager.executeQuery(`COPY (SELECT * FROM ${asSubquery(sql)}) TO '${temporaryName}' (${copyOptions})`);
-    saveBlob(new Blob([await manager.readFile(temporaryName)], { type: mimeType }), fileName);
+    const file = await manager.readFile(temporaryName);
+    saveBlob(new Blob([format === 'XLSX' ? await trimArchive(file) : file], { type: mimeType }), fileName);
   } catch (error) {
     if (!toErrorMessage(error).includes('Sheet row limit')) throw error;
     throw new Error('An Excel sheet has room for 1,048,576 rows, and this result has more. Export it as CSV or Parquet instead.');

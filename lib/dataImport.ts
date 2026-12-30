@@ -3,13 +3,14 @@
  */
 
 import type { Table as ArrowTable } from 'apache-arrow';
-import { dataFormat, readFunction, selectWithTypes } from './dataFormats';
+import { dataFormat } from './dataFormats';
 import { DuckDBManager } from './duckdbManager';
 import { executeDurableWrite, executeReadQuery } from './durableOperations';
+import { withPlainSheetNames } from './excelFile';
+import { planImport, readSheets, type ReadOptions } from './importPlan';
 import { logger } from './logger';
 import { checkFileUpload } from './memoryBudgetManager';
-import type { TypeOverride } from './schemaDetection';
-import { quoteIdent, quoteLiteral } from './sqlText';
+import { asSubquery, quoteIdent, quoteLiteral } from './sqlText';
 import { toErrorMessage } from './utils';
 
 export interface ImportedTable {
@@ -17,13 +18,31 @@ export interface ImportedTable {
   rowCount?: number;
   /** An earlier import of the same source was replaced */
   replaced: boolean;
+  /** Something that got lost */
   warnings: string[];
+  /** Something that was read differently from how it is written */
+  notes: string[];
+  /** The sheet it comes from, if the file has several */
+  sheet?: string;
 }
 
-/** Column types chosen in the schema preview */
-export interface CustomTypes {
-  columnNames: string[];
-  overrides: TypeOverride[];
+/** How a column of a file arrives in the table */
+export interface ColumnChoice {
+  /** Its name in the file */
+  source: string;
+  name: string;
+  /** Null keeps the detected type */
+  type: string | null;
+}
+
+export interface ImportOptions {
+  read?: ReadOptions;
+  /** The columns to import, by default all of them */
+  columns?: readonly ColumnChoice[];
+  /** Used in place of a name made from the file's */
+  tableName?: string;
+  /** An earlier import of the same data under another name, which goes once this one is there */
+  replaces?: string;
 }
 
 interface ExistingTable {
@@ -38,11 +57,11 @@ interface ExistingTable {
  */
 export const importComment = (source: string) => `Imported from ${source}`;
 
+/** `Plan & Budget (1)` → `Plan_Budget_1` */
+export const toTableName = (text: string) => text.replace(/[^\p{L}\p{N}_]+/gu, '_').replace(/^_+|_+$/g, '') || 'data';
+
 /** `sales data (1).csv.gz` → `sales_data_1` */
-export function tableNameFor(fileName: string): string {
-  const stem = fileName.replace(/\.gz$/i, '').replace(/\.[^.]*$/, '');
-  return stem.replace(/[^\p{L}\p{N}_]+/gu, '_').replace(/^_+|_+$/g, '') || 'data';
-}
+export const tableNameFor = (fileName: string) => toTableName(fileName.replace(/\.gz$/i, '').replace(/\.[^.]*$/, ''));
 
 /**
  * Pick the table to import into. Importing the same source again replaces its
@@ -84,7 +103,7 @@ async function createImportedTable(preferredName: string, source: string, query:
     if (result.success) {
       const marked = await executeDurableWrite(`COMMENT ON TABLE ${quoteIdent(name)} IS ${quoteLiteral(importComment(source))}`);
       if (!marked.success) logger.warn(`Could not record where "${name}" came from:`, marked.error);
-      return { name, rowCount: result.rowsAffected, replaced, warnings: [] };
+      return { name, rowCount: result.rowsAffected, replaced, warnings: [], notes: [] };
     }
     const message = toErrorMessage(result.error);
     // Another tab can take the name first; then choose again
@@ -101,58 +120,125 @@ export function findFileProblem(file: File): string | null {
   return memoryCheck.allowed ? null : memoryCheck.message;
 }
 
+export interface RegisteredFile {
+  /** The name to read the file by */
+  name: string;
+  /** An error without the parts of the name that were added to it */
+  explain: (error: unknown) => Error;
+  release: () => Promise<void>;
+}
+
 /**
- * Let DuckDB read a file for as long as `work` runs, under the name passed to it.
+ * Let DuckDB read a file until it is released.
  *
  * DuckDB-WASM reads every registered file whose name starts with the requested
  * one, so `a.csv` would bring in the rows of `a.csv.gz`. The unique prefix rules
  * that out.
  */
-export async function withDataFile<T>(file: File, work: (registeredName: string) => Promise<T>): Promise<T> {
+export async function registerDataFile(file: File): Promise<RegisteredFile> {
   const problem = findFileProblem(file);
   if (problem) throw new Error(problem);
 
   const manager = DuckDBManager.getInstance();
   const prefix = `${crypto.randomUUID()}-`;
   // The replaced characters would turn the name into a pattern
-  const registeredName = prefix + file.name.replace(/[*?[\]]/g, '_');
-  await manager.registerFile(registeredName, file);
+  const name = prefix + file.name.replace(/[*?[\]]/g, '_');
+  await manager.registerFile(name, dataFormat(file.name) === 'xlsx' ? await withPlainSheetNames(file) : file);
+  return {
+    name,
+    explain: (error) => new Error(toErrorMessage(error).split(prefix).join('')),
+    release: () => manager.dropFile(name).catch((error) => logger.warn(`Could not release ${file.name}:`, error)),
+  };
+}
+
+/** Let DuckDB read a file for as long as `work` runs, under the name passed to it. */
+export async function withDataFile<T>(file: File, work: (registeredName: string) => Promise<T>): Promise<T> {
+  const registered = await registerDataFile(file);
   try {
-    return await work(registeredName);
+    return await work(registered.name);
   } catch (error) {
-    throw new Error(toErrorMessage(error).split(prefix).join(''));
+    throw registered.explain(error);
   } finally {
-    await manager.dropFile(registeredName).catch((error) => logger.warn(`Could not release ${file.name}:`, error));
+    await registered.release();
   }
 }
 
 /**
- * Import a file.
+ * Import a file. Every sheet of a workbook and every table of a database becomes a table.
  * @param source - Identifies where the data came from; importing the same source again replaces its table
  */
-export async function importFile(file: File, source = file.name, types?: CustomTypes): Promise<ImportedTable[]> {
+export async function importFile(file: File, source = file.name, options: ImportOptions = {}): Promise<ImportedTable[]> {
   return withDataFile(file, async (registeredName) => {
-    if (dataFormat(file.name) === 'duckdb') return importDatabase(registeredName, source);
+    const format = dataFormat(file.name);
+    if (format === 'duckdb') return importDatabase(registeredName, source);
+    const name = tableNameFor(file.name);
+    if (format !== 'xlsx') return [await importRows(registeredName, file, name, source, options)];
 
-    const overrides = types?.overrides ?? [];
-    const query = types && overrides.length > 0
-      ? selectWithTypes(registeredName, types.columnNames, overrides)
-      : `SELECT * FROM ${readFunction(registeredName)}`;
-    const table = await createImportedTable(tableNameFor(file.name), source, query);
-    return [{ ...table, warnings: await findLostValues(registeredName, overrides) }];
+    const sheets = await readSheets(file);
+    if (sheets.length === 0) throw new Error('This workbook is empty.');
+    if (sheets.length === 1) return [await importRows(registeredName, file, name, source, options)];
+    const tables: ImportedTable[] = [];
+    const problems: string[] = [];
+    for (const { name: sheet } of sheets) {
+      if (options.read?.sheet !== undefined && options.read.sheet !== sheet) continue;
+      const read = { ...options.read, sheet };
+      await importRows(registeredName, file, `${name}_${toTableName(sheet)}`, `${source} (${sheet})`, { ...options, read }).then(
+        (table) => tables.push({ ...table, sheet }),
+        (error) => problems.push(`The sheet “${sheet}” could not be read: ${toErrorMessage(error).split(registeredName).join(file.name)}`)
+      );
+    }
+    if (tables.length === 0) throw new Error(problems.join('\n'));
+    tables[0].warnings.push(...problems);
+    return tables;
   });
 }
 
+/** The rows of a plan with only the chosen columns, under their chosen names and types. Values that do not fit become NULL. */
+export function selectColumns(query: string, columns: readonly ColumnChoice[]): string {
+  const selected = columns.map(({ source, name, type }) => {
+    const column = quoteIdent(source);
+    return `${type ? `TRY_CAST(${column} AS ${type})` : column} AS ${quoteIdent(name)}`;
+  });
+  return `SELECT ${selected.join(', ')} FROM ${asSubquery(query)}`;
+}
+
+/** Import the rows of a file, or of one sheet, as one table. */
+async function importRows(
+  registeredName: string,
+  file: File,
+  preferredName: string,
+  source: string,
+  { read, columns, tableName, replaces }: ImportOptions
+): Promise<ImportedTable> {
+  const create = async (options: ReadOptions | undefined): Promise<ImportedTable> => {
+    const { query, notes } = await planImport(registeredName, file, options);
+    const table = await createImportedTable(tableName ?? preferredName, source, columns ? selectColumns(query, columns) : query);
+    return { ...table, notes, warnings: await findLostValues(query, columns ?? []) };
+  };
+  const table = await create(read).catch((error) => {
+    // DuckDB takes the types of a CSV file from its beginning, which the rest can contradict
+    if (!toErrorMessage(error).includes('auto-detected from the CSV file')) throw error;
+    return create({ ...read, isFullyScanned: true });
+  });
+
+  if (replaces !== undefined && replaces !== table.name) {
+    const isSameData = (await listExistingTables()).some(({ name, comment }) => name === replaces && comment === importComment(source));
+    if (isSameData) await executeDurableWrite(`DROP TABLE ${quoteIdent(replaces)}`);
+  }
+  return table;
+}
+
 /** Warnings about values that were present in the file but do not fit the type chosen for their column. */
-async function findLostValues(registeredName: string, overrides: readonly TypeOverride[]): Promise<string[]> {
+async function findLostValues(query: string, columns: readonly ColumnChoice[]): Promise<string[]> {
   const warnings: string[] = [];
-  for (const { columnName, newType } of overrides) {
-    const column = quoteIdent(columnName);
+  for (const { source, type } of columns) {
+    if (!type) continue;
+    const column = quoteIdent(source);
     const result = (await executeReadQuery(
-      `SELECT count(*)::DOUBLE AS lost FROM ${readFunction(registeredName)} WHERE ${column} IS NOT NULL AND TRY_CAST(${column} AS ${newType}) IS NULL`
+      `SELECT count(*)::DOUBLE AS lost FROM ${asSubquery(query)} WHERE ${column} IS NOT NULL AND TRY_CAST(${column} AS ${type}) IS NULL`
     )) as ArrowTable;
     const lost: number = result.getChild('lost')!.get(0);
-    if (lost > 0) warnings.push(`${lost.toLocaleString()} ${lost === 1 ? 'value' : 'values'} of "${columnName}" could not be read as ${newType} and became NULL`);
+    if (lost > 0) warnings.push(`${lost.toLocaleString()} ${lost === 1 ? 'value' : 'values'} of "${source}" could not be read as ${type} and became NULL`);
   }
   return warnings;
 }
@@ -213,12 +299,6 @@ async function importDatabase(registeredName: string, source: string): Promise<I
   } finally {
     await manager.executeQuery(`DETACH DATABASE ${alias}`);
   }
-}
-
-/** Import CSV or tab-separated text, such as cells copied from a spreadsheet. */
-export async function importText(text: string): Promise<ImportedTable[]> {
-  // Every paste is a source of its own, so it never replaces an earlier one
-  return importFile(new File([text], 'pasted_data.csv'), `clipboard ${crypto.randomUUID()}`);
 }
 
 /**

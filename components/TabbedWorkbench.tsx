@@ -275,36 +275,42 @@ export const TabbedWorkbench: React.FC = () => {
     return () => document.removeEventListener('keydown', handleShortcut);
   }, [page, runEditor, saveQuery]);
 
-  const handleImportFinished = useCallback((job: ImportJob) => {
-    const isWatching = currentRef.current.page === 'upload';
-    if (job.status === 'error') {
-      if (!isWatching) toast({ variant: 'error', title: `Could not import ${job.label}`, description: job.detail });
-      return;
+  const handleImportsFinished = useCallback((jobs: ImportJob[]) => {
+    const { page: currentPage, queryTabs: { activeTab: visibleTab } } = currentRef.current;
+    const isWatching = currentPage === 'upload';
+    for (const job of jobs) {
+      if (job.status === 'error' && !isWatching) {
+        toast({ variant: 'error', title: `Could not import ${job.label}`, description: job.detail, action: { label: 'Open', onClick: () => setPage('upload') } });
+      }
     }
-    void refreshCatalog();
-    const [{ name, rowCount }, ...others] = job.tables;
+    const imported = jobs.flatMap((job) => job.tables);
+    if (imported.length === 0) return;
+    const [{ name, rowCount }] = imported;
     setPreviewTable(name);
     // Give an empty editor something to start from
-    const { activeTab: visibleTab } = currentRef.current.queryTabs;
     if (!visibleTab.content.trim()) editTab(visibleTab.id, firstRowsSql(name));
-    if (!isWatching) {
-      toast({
-        variant: 'success',
-        title: others.length > 0 ? `Imported ${job.tables.length} tables` : `Imported ${name}`,
-        description: rowCount !== undefined && others.length === 0 ? `${formatRowCount(rowCount)} from ${job.label}` : `From ${job.label}`,
-        action: { label: 'Query', onClick: () => queryTable(name) }
-      });
-    }
-  }, [refreshCatalog, queryTable, editTab]);
+    if (isWatching) return;
+    toast(imported.length === 1 ? {
+      variant: 'success',
+      title: `Imported ${name}`,
+      description: rowCount === undefined ? undefined : formatRowCount(rowCount),
+      action: { label: 'Query', onClick: () => queryTable(name) }
+    } : {
+      variant: 'success',
+      title: `Imported ${imported.length} tables`,
+      description: 'Tables with the same columns can be combined.',
+      action: { label: 'Open', onClick: () => setPage('upload') }
+    });
+  }, [queryTable, editTab]);
 
-  const imports = useDataImport(handleImportFinished);
-  const { importFiles, reviewTypes } = imports;
+  const imports = useDataImport({ onChange: refreshCatalog, onFinish: handleImportsFinished });
+  const { importFiles, isReviewing } = imports;
 
   const handleDrop = useCallback((files: File[]) => {
     importFiles(files);
-    // Column types are reviewed on the import page
-    if (reviewTypes) setPage('upload');
-  }, [importFiles, reviewTypes]);
+    // Files are reviewed on the import page
+    if (isReviewing) setPage('upload');
+  }, [importFiles, isReviewing]);
 
   const preview = catalog.tables.find(({ name }) => name === previewTable);
   const toggleTheme = () => setTheme(t => t === 'dark' ? 'light' : 'dark');
@@ -349,13 +355,14 @@ export const TabbedWorkbench: React.FC = () => {
             <Suspense fallback={<div className="animate-pulse stable-skeleton-uploader" />}>
               <FileUploader
                 imports={imports}
+                tables={catalog.tables}
                 onPreview={setPreviewTable}
                 onQuery={queryTable}
                 onVisualize={visualizeTable}
               />
             </Suspense>
 
-            {/* Preview of the latest import, unless column types are being reviewed */}
+            {/* Preview of the latest import, unless a file is being reviewed */}
             {preview && imports.reviews.length === 0 && (
               <Suspense fallback={<div className="animate-pulse stable-skeleton-preview" />}>
                 <DataPreview table={preview} />
