@@ -370,6 +370,17 @@ export function cancelAllQueries(): void {
   inflightQueries.clear();
 }
 
+/**
+ * Reject all in-flight queries with `error`; used when the leader they were
+ * sent to is gone and will never answer.
+ */
+export function failInflightQueries(error: Error): void {
+  for (const query of inflightQueries.values()) {
+    query.reject(error);
+  }
+  inflightQueries.clear();
+}
+
 // =============================================================================
 // CONNECTION STATE
 // =============================================================================

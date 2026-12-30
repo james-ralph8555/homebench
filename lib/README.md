@@ -176,6 +176,7 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
   - `executeQuery(sql, args?, mode?)`: Unified read/write; clients proxy to leader.
   - `executeStreamingQuery({ sql, args?, fmt?, chunkRows?, onArrowChunk?, onJsonChunk? })`.
   - `getMultiTabStatus()`: Role, connections, liveness, and stats.
+  - `requestLeadership()`: Take Control from the tab that owns the database; resolves once this tab's database is open.
   - `reset()`: Cleanup multi‑tab and close DB (used by OPFS wipe).
 
 - `opfsUtils`

@@ -4,12 +4,12 @@ Single‑leader multi‑tab coordination for DuckDB‑WASM. The leader tab owns 
 
 ## Roles
 
-- Leader: Acquires a Web Locks lock, initializes DuckDB, opens OPFS DB, executes queries, streams results, serializes writes, and sends heartbeats.
-- Client: Detects leader via heartbeats, requests a connection, proxies read/write queries, handles streaming responses, and reconnects on leader crash.
+- Leader: Holds a Web Locks lock, initializes DuckDB, opens OPFS DB, executes queries, streams results, serializes writes, and sends heartbeats.
+- Client: Proxies read/write queries to the leader, handles streaming responses, and waits in the lock queue to take over when the leader goes away.
 
 ## Transport
 
-- Control plane: `BroadcastChannel` (`homebench:duckdb`) for heartbeats (`hb`), connection (`connect`/`connect_ack`), and query responses.
+- Control plane: `BroadcastChannel` (`homebench:duckdb`) for heartbeats (`hb`), connection (`connect`/`connect_ack`), query responses, leader changes (`leader_changed`), and Take Control handoff (`handoff_request`/`handoff_ready`).
 - Data plane: Queries are currently sent via `BroadcastChannel` from `boot.ts` (a simulated `MessagePort`). `leader.ts` handles both the simulated broadcast path (`handleBroadcastQuery`) and a real `MessagePort` pathway for future use.
 - Arrow fallback: If Arrow IPC serialization fails on the leader, it automatically falls back to JSON rows for that request.
 
@@ -43,42 +43,44 @@ sequenceDiagram
   C-->>CT: stream to UI
 ```
 
-## Leader Election & Liveness
+## Leader Election & Failover
 
-- Election: Web Locks API (`homebench:duckdb`). If unavailable, first tab becomes leader (fallback).
-- Heartbeats: Leader posts `hb` every 1.5s; clients mark `lastHeartbeat`.
-- Re‑election: If no heartbeat within grace window, clients attempt lock acquisition and promote.
-- Reconnection: Client retries with exponential backoff and fails in‑flight queries with `LeaderCrashError`.
+- Election: Web Locks API (`homebench:duckdb`). A booting tab requests the lock with `ifAvailable`; if it gets it, it leads for as long as the tab lives. If Web Locks is unavailable, the tab assumes leadership (fallback).
+- Failover: Every client keeps a queued request for the same lock. When the leader tab closes, crashes, or reloads, the browser grants the lock to exactly one waiting client, which opens the OPFS database and starts serving queries. Queries that reach it while the database is still opening wait for it.
+- In‑flight queries: A new leader broadcasts `leader_changed`; clients reject queries that were sent to the previous leader with `LeaderCrashError` instead of waiting forever.
+- Take Control: The requesting client posts `handoff_request`. The leader checkpoints and closes its database, then answers `handoff_ready`; the requester steals the lock (`steal: true`) and opens the database. The old leader rejoins as a client. If the requester never takes over, the leader reopens its database after 10s.
+- Heartbeats: Leader posts `hb` every 1.5s; clients record `lastHeartbeat` for status display only. Liveness is decided by the lock, not by heartbeats.
 
 ## Message Types
 
 - SqlRequest: `{ id, type: 'sql' | 'cancel', sql?, args?, mode: 'ro'|'rw', fmt?: 'arrow'|'json', chunkRows? }`
 - SqlResponse: `{ id, ok: boolean, chunk? (Arrow), rows? (JSON), done?, error? }`
-- Control: `hb`, `connect`, `connect_ack`, `query`, `query_response`
+- Control: `hb`, `connect`, `connect_ack`, `query`, `query_response`, `leader_changed`, `handoff_request { from }`, `handoff_ready { to }`
 
 ## Public Entry Points
 
 - Boot/state/cleanup
-  - `boot(customConfig?)`: Start election + channel; resolves when role decided.
+  - `boot({ onBecomeLeader, onStepDown }, customConfig?)`: Start election + channel; resolves when the role is decided (for the leader, once its database is open). The hooks open/close the database whenever this tab's role changes.
+  - `requestLeadership()`: Take Control; resolves once this tab leads.
   - `getMultiTabState()`: `{ isInitialized, isLeader, lastHeartbeat, ... }`.
-  - `cleanup()`: Stop timers and close channel.
+  - `cleanup()`: Stop timers, cancel the queued lock request, and close the channel. A held leadership lock stays held until the page unloads.
 
 - Client (`client.ts`)
   - `initializeClient(requestLeaderConnection)`: Sets up connection using provided requestor.
   - `executeQuery(sql, args?, mode?)`: Returns Arrow table (auto JSON→Arrow fallback).
   - `executeQueryJson(sql, args?, mode?)`: Returns JSON rows.
   - `queryStream({ sql, args?, fmt?, chunkRows?, onArrowChunk?, onJsonChunk? })`.
-  - `cancelQuery(id)` / `cancelAllQueries()`.
+  - `cancelQuery(id)` / `cancelAllQueries()` / `failInflightQueries(error)`.
   - `getClientState()` / `forceReconnect()`.
 
 - Leader (`leader.ts`)
-  - `setLeaderDatabase(db, isOpfsSupported)` then `initializeLeader()`.
+  - `setLeaderDatabase(db | null, isOpfsSupported)`: Set (or clear, when stepping down) the database queries run against.
   - `handleBroadcastQuery(queryData, channel)`: BroadcastChannel query handling.
   - `handleClientConnection(port)`: Real `MessagePort` path (future).
   - `getLeaderStats()`.
 
 - Manager (`duckdbManager.ts`)
-  - `DuckDBManager` boots multi‑tab (`boot()`), opens DB if leader, exposes unified query and streaming APIs, and reports status with `getMultiTabStatus()`.
+  - `DuckDBManager` boots multi‑tab (`boot()`), opens the DB whenever this tab becomes leader and closes it when it steps down, exposes unified query and streaming APIs, `requestLeadership()`, and reports status with `getMultiTabStatus()`.
 
 ## Integration Guidance
 
@@ -91,9 +93,9 @@ sequenceDiagram
 - Defaults (`types.ts`):
   - `lockName: 'homebench:duckdb'`
   - `channelName: 'homebench:duckdb'`
-  - `heartbeatInterval: 1500ms`, `heartbeatGracePeriods: 3`
+  - `heartbeatInterval: 1500ms`
   - `maxChunkSize: 2MB` (Arrow), `defaultChunkRows: 20000` (JSON)
-- Override with `boot({ ...overrides })` at app start.
+- Override with `boot(hooks, { ...overrides })` at app start.
 
 ## Non‑Functional Behavior
 

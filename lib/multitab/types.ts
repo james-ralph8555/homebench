@@ -33,7 +33,10 @@ export type ControlMessage =
   | { type: 'connect' } // client requesting connection
   | { type: 'connect_ack' } // leader acknowledging connection
   | { type: 'query'; payload: SqlRequest } // query from client to leader  
-  | { type: 'query_response'; [key: string]: any }; // query responses from leader
+  | { type: 'query_response'; [key: string]: any } // query responses from leader
+  | { type: 'leader_changed' } // a new leader took over; queries sent to the old one are lost
+  | { type: 'handoff_request'; from: string } // tab `from` asks the leader to hand over the database
+  | { type: 'handoff_ready'; to: string }; // leader closed its database; tab `to` may steal the lock
 
 // =============================================================================
 // STREAMING INTERFACES
@@ -98,7 +101,6 @@ export interface MultiTabConfig {
   lockName: string;
   channelName: string;
   heartbeatInterval: number;
-  heartbeatGracePeriods: number;
   maxChunkSize: number;
   defaultChunkRows: number;
 }
@@ -110,7 +112,6 @@ export const DEFAULT_MULTITAB_CONFIG: MultiTabConfig = {
   lockName: 'homebench:duckdb',
   channelName: 'homebench:duckdb',
   heartbeatInterval: 1500, // 1.5 seconds
-  heartbeatGracePeriods: 3, // 4.5 seconds timeout
   maxChunkSize: 2 * 1024 * 1024, // 2MB chunks for Arrow IPC
   defaultChunkRows: 20000, // Rows per JSON chunk
 };

@@ -29,24 +29,16 @@ let writeQueue = Promise.resolve();
 // =============================================================================
 
 /**
- * Set the leader's DuckDB instance (called by DuckDBManager)
+ * Set the leader's DuckDB instance (called by DuckDBManager), or clear it with
+ * `null` when this tab stops leading.
  * This avoids circular dependency issues
  */
-export function setLeaderDatabase(dbInstance: DuckDatabase, opfsSupported: boolean): void {
+export function setLeaderDatabase(dbInstance: DuckDatabase | null, opfsSupported: boolean): void {
   db = dbInstance;
   isOpfsSupported = opfsSupported;
-  logger.info(`Leader DuckDB set (OPFS: ${isOpfsSupported ? 'enabled' : 'disabled'})`);
-}
-
-/**
- * Initialize the leader system (called after database is set)
- */
-export async function initializeLeader(): Promise<void> {
-  logger.info('Leader system ready');
-  
-  if (!db) {
-    throw new Error('Leader database not set - call setLeaderDatabase first');
-  }
+  logger.info(dbInstance
+    ? `Leader DuckDB set (OPFS: ${isOpfsSupported ? 'enabled' : 'disabled'})`
+    : 'Leader DuckDB cleared');
 }
 
 // =============================================================================

@@ -79,37 +79,42 @@ export async function wipeOpfsData(): Promise<void> {
     // Small delay to ensure database is fully closed
     await new Promise(resolve => setTimeout(resolve, 100));
     
-    const opfsRoot = await navigator.storage.getDirectory();
-    
-    // List all files and directories
-    const itemsToDelete: string[] = [];
-    for await (const [name, handle] of (opfsRoot as any).entries()) {
-      itemsToDelete.push(name);
-    }
-    
-    if (itemsToDelete.length === 0) {
-      logger.info('OPFS already empty');
-      return;
-    }
-    
-    // Delete all files and directories
-    let deletedCount = 0;
-    for (const name of itemsToDelete) {
-      try {
-        await opfsRoot.removeEntry(name, { recursive: true });
-        deletedCount++;
-        logger.info(`Deleted OPFS item: ${name}`);
-      } catch (error) {
-        logger.warn(`Failed to delete OPFS item ${name}:`, error);
-        // Don't throw on individual file failures
-      }
-    }
-    
-    logger.info(`OPFS wiped successfully (${deletedCount}/${itemsToDelete.length} items deleted)`);
+    await deleteOpfsEntries();
   } catch (error: any) {
     logger.error('Failed to wipe OPFS:', error);
     throw new Error(`Failed to wipe OPFS: ${error.message || error}`);
   }
+}
+
+// Delete every OPFS entry. Callers must close the database first.
+export async function deleteOpfsEntries(): Promise<void> {
+  const opfsRoot = await navigator.storage.getDirectory();
+  
+  // List all files and directories
+  const itemsToDelete: string[] = [];
+  for await (const [name, handle] of (opfsRoot as any).entries()) {
+    itemsToDelete.push(name);
+  }
+  
+  if (itemsToDelete.length === 0) {
+    logger.info('OPFS already empty');
+    return;
+  }
+  
+  // Delete all files and directories
+  let deletedCount = 0;
+  for (const name of itemsToDelete) {
+    try {
+      await opfsRoot.removeEntry(name, { recursive: true });
+      deletedCount++;
+      logger.info(`Deleted OPFS item: ${name}`);
+    } catch (error) {
+      logger.warn(`Failed to delete OPFS item ${name}:`, error);
+      // Don't throw on individual file failures
+    }
+  }
+  
+  logger.info(`OPFS wiped successfully (${deletedCount}/${itemsToDelete.length} items deleted)`);
 }
 
 // List all files in OPFS

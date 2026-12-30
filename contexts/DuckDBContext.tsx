@@ -151,9 +151,14 @@ export const DuckDBProvider: React.FC<DuckDBProviderProps> = ({ children }) => {
       try {
         const { DuckDBManager } = await import('@/lib/duckdbManager');
         const manager = DuckDBManager.getInstance();
+        // Leadership can move between tabs (leader closed, Take Control), so
+        // keep the direct handle and write access in sync with the manager.
+        const dbState = await manager.getDatabaseState();
         const tabStatus = await manager.getMultiTabStatus();
         
         if (isMountedRef.current) {
+          setDb(dbState.db);
+          setHasWriteAccess(dbState.isOpfsSupported);
           setMultiTabStatus(tabStatus as MultiTabStatus);
         }
       } catch (error) {

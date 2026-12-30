@@ -3,7 +3,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useDuckDB } from '@/contexts/DuckDBContext';
 import { getDatabaseFileSize } from '@/lib/opfsUtils';
-import { forceConnectionRecovery, performConnectionDiagnostics } from '@/lib/durableOperations';
+import { performConnectionDiagnostics } from '@/lib/durableOperations';
+import { DuckDBManager } from '@/lib/duckdbManager';
 import { logger } from '@/lib/logger';
 
 export interface InstrumentPanelState {
@@ -134,14 +135,9 @@ export function useInstrumentPanel(): InstrumentPanelState {
     setIsRequestingLock(true);
     try {
       logger.debug('Requesting database lock...');
-      const success = await forceConnectionRecovery('User requested database control');
-      
-      if (success) {
-        logger.info('Successfully recovered database control');
-        // The context will update automatically through polling
-      } else {
-        logger.warn('Failed to recover database control');
-      }
+      await DuckDBManager.getInstance().requestLeadership();
+      // The context picks up the new role through its status polling
+      logger.info('This tab now controls the database');
     } catch (error) {
       logger.error('Error requesting database lock:', error);
     } finally {

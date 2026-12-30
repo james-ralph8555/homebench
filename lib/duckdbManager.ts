@@ -15,6 +15,15 @@
 
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { logger } from '@/lib/logger';
+import {
+  boot,
+  cleanup as cleanupMultiTab,
+  getMultiTabState,
+  requestLeadership as requestMultiTabLeadership,
+} from './multitab/boot';
+import { executeQuery as executeClientQuery, getClientState, queryStream } from './multitab/client';
+import { getLeaderStats, setLeaderDatabase } from './multitab/leader';
+import { deleteOpfsEntries } from './opfsUtils';
 
 // =============================================================================
 // TYPE DEFINITIONS
@@ -256,9 +265,10 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
               logger.debug('Created fresh DuckDB instance for WAL recovery');
               
               // Remove the corrupted OPFS database to start fresh
-              // This is safer than trying to manually fix WAL conflicts
-              const { wipeOpfsData } = await import('./opfsUtils');
-              await wipeOpfsData();
+              // This is safer than trying to manually fix WAL conflicts.
+              // Only delete files: resetting the manager here would tear down
+              // the multi-tab state this database is being opened for.
+              await deleteOpfsEntries();
               logger.info('Cleared corrupted OPFS data to resolve WAL conflict');
               
               // Now open a fresh database
@@ -379,13 +389,19 @@ export async function closeDatabase(dbState: DatabaseState): Promise<void> {
 // SINGLETON MANAGER CLASS
 // =============================================================================
 
+/** Client tabs have no direct handle; they share the leader's OPFS database. */
+const CLIENT_DATABASE_STATE: DatabaseState = { db: null, isOpfsSupported: true };
+
 /**
  * Multi-tab aware database manager with leader-client coordination
  */
 export class DuckDBManager {
   private static instance: DuckDBManager | null = null;
+  /** This tab's open database while it leads. */
   private dbState: DatabaseState | null = null;
-  private initPromise: Promise<DatabaseState> | null = null;
+  private bootPromise: Promise<void> | null = null;
+  /** Set while this tab leads, including while its database is still opening. */
+  private leaderPromise: Promise<DatabaseState> | null = null;
   private multiTabInitialized = false;
 
   private constructor() {}
@@ -405,65 +421,66 @@ export class DuckDBManager {
     return dbState.db;
   }
 
+  /**
+   * This tab's current database state: the open database while it leads, or a
+   * handle-less client state. Leadership moves between tabs at runtime (leader
+   * tab closed, Take Control), so callers should not cache the result.
+   */
   public async getDatabaseState(): Promise<DatabaseState> {
-    if (this.dbState?.db) {
-      return this.dbState;
+    if (!this.bootPromise) {
+      this.bootPromise = this.bootMultiTab();
     }
-
-    if (this.initPromise) {
-      return this.initPromise;
-    }
-
-    this.initPromise = this.initializeDatabaseState();
-    return this.initPromise;
+    await this.bootPromise;
+    return this.leaderPromise ?? CLIENT_DATABASE_STATE;
   }
 
-  private async initializeDatabaseState(): Promise<DatabaseState> {
-    // Initialize multi-tab coordination system first
-    if (!this.multiTabInitialized) {
-      const { boot } = await import('./multitab/boot');
-      await boot();
-      this.multiTabInitialized = true;
-    }
-
-    // Check if we're the leader or client
-    const { getMultiTabState } = await import('./multitab/boot');
-    const multiTabState = getMultiTabState();
-    
-    logger.debug(`Multi-tab state: isLeader=${multiTabState.isLeader}, initialized=${multiTabState.isInitialized}`);
-    
-    if (multiTabState.isLeader) {
-      // Leader tab: initialize the database directly and store it
-      logger.info('Database manager initialized as LEADER');
-      const directDbState = await initializeDatabase({
-        databasePath: 'opfs://homebench.db'
-      });
-      
-      this.dbState = {
-        db: directDbState.db, // Leader has direct DB access
-        isOpfsSupported: directDbState.isOpfsSupported
-      };
-      
-      // Initialize the leader system with the database we just created
-      if (directDbState.db) {
-        const { setLeaderDatabase, initializeLeader } = await import('./multitab/leader');
-        setLeaderDatabase(directDbState.db, directDbState.isOpfsSupported);
-        await initializeLeader();
-      } else {
-        throw new Error('Failed to initialize database for leader');
-      }
-    } else {
-      // Client tab: we connect through the multi-tab system
-      logger.info('Database manager initialized as CLIENT');
-      this.dbState = {
-        db: null, // Clients don't have direct DB access
-        isOpfsSupported: true // Shared through leader
-      };
-    }
-    
+  private async bootMultiTab(): Promise<void> {
+    await boot({
+      onBecomeLeader: async () => {
+        await this.becomeLeader();
+      },
+      onStepDown: () => this.stepDown(),
+    });
+    this.multiTabInitialized = true;
     this.registerShutdownHandlers();
-    
-    return this.dbState;
+  }
+
+  /**
+   * Open this tab's database once it wins leadership. Idempotent; the promise
+   * is published synchronously so queries issued meanwhile wait for it.
+   */
+  private becomeLeader(): Promise<DatabaseState> {
+    if (!this.leaderPromise) {
+      logger.info('Database manager initialized as LEADER');
+      const opening: Promise<DatabaseState> = initializeDatabase({
+        databasePath: 'opfs://homebench.db'
+      }).then((state) => {
+        // Stepped down while opening: stepDown() closes this database.
+        if (this.leaderPromise === opening) {
+          setLeaderDatabase(state.db, state.isOpfsSupported);
+          this.dbState = state;
+        }
+        return state;
+      });
+      this.leaderPromise = opening;
+    }
+    return this.leaderPromise;
+  }
+
+  /**
+   * Flush and close this tab's database so another tab can open the OPFS file.
+   */
+  private async stepDown(): Promise<void> {
+    logger.info('Database manager stepping down to CLIENT');
+    const opening = this.leaderPromise;
+    this.leaderPromise = null;
+    this.dbState = null;
+    setLeaderDatabase(null, false);
+
+    const state = await opening?.catch(() => null);
+    if (state) {
+      await closeDatabase(state);
+    }
   }
 
   private registerShutdownHandlers(): void {
@@ -533,17 +550,27 @@ export class DuckDBManager {
   public async reset(): Promise<void> {
     // Clean up multi-tab system
     if (this.multiTabInitialized) {
-      const { cleanup } = await import('./multitab/boot');
-      cleanup();
+      cleanupMultiTab();
       this.multiTabInitialized = false;
     }
-    
-    if (this.dbState) {
-      await closeDatabase(this.dbState);
-      this.dbState = null;
+
+    const state = await this.leaderPromise?.catch(() => null);
+    this.leaderPromise = null;
+    this.dbState = null;
+    this.bootPromise = null;
+    if (state) {
+      await closeDatabase(state);
     }
-    this.initPromise = null;
     DuckDBManager.instance = null;
+  }
+
+  /**
+   * Ask the tab that owns the database to hand it to this tab ("Take Control").
+   * Resolves once this tab's database is open.
+   */
+  public async requestLeadership(): Promise<void> {
+    await this.getDatabaseState();
+    await requestMultiTabLeadership();
   }
 
   /**
@@ -551,34 +578,30 @@ export class DuckDBManager {
    * This provides a unified interface regardless of leader/client role
    */
   public async executeQuery(sql: string, args?: any[], mode: 'ro' | 'rw' = 'ro'): Promise<any> {
-    const { getMultiTabState } = await import('./multitab/boot');
-    const state = getMultiTabState();
-    
-    if (state.isLeader) {
-      // Leader executes directly - fallback for legacy compatibility
-      // In practice, queries should go through the client interface for consistency
-      const db = await this.getDatabase();
-      const conn = await db.connect();
-      try {
-        let result;
-        if (args && args.length > 0) {
-          const stmt = await conn.prepare(sql);
-          try {
-            result = await stmt.query(...args);
-          } finally {
-            await stmt.close();
-          }
-        } else {
-          result = await conn.query(sql);
-        }
-        return result;
-      } finally {
-        await conn.close();
-      }
-    } else {
+    const { db } = await this.getDatabaseState();
+
+    if (!db) {
       // Client executes through multi-tab system
-      const { executeQuery } = await import('./multitab/client');
-      return executeQuery(sql, args, mode);
+      return executeClientQuery(sql, args, mode);
+    }
+
+    // Leader executes directly
+    const conn = await db.connect();
+    try {
+      let result;
+      if (args && args.length > 0) {
+        const stmt = await conn.prepare(sql);
+        try {
+          result = await stmt.query(...args);
+        } finally {
+          await stmt.close();
+        }
+      } else {
+        result = await conn.query(sql);
+      }
+      return result;
+    } finally {
+      await conn.close();
     }
   }
 
@@ -594,7 +617,6 @@ export class DuckDBManager {
     onArrowChunk?: (buf: ArrayBuffer) => void;
     onJsonChunk?: (rows: any[]) => void;
   }): Promise<void> {
-    const { queryStream } = await import('./multitab/client');
     return queryStream(options);
   }
 
@@ -606,11 +628,9 @@ export class DuckDBManager {
       return { initialized: false };
     }
 
-    const { getMultiTabState } = await import('./multitab/boot');
     const bootState = getMultiTabState();
     
     if (bootState.isLeader) {
-      const { getLeaderStats } = await import('./multitab/leader');
       return {
         initialized: true,
         role: 'leader',
@@ -618,7 +638,6 @@ export class DuckDBManager {
         ...getLeaderStats()
       };
     } else {
-      const { getClientState } = await import('./multitab/client');
       return {
         initialized: true,
         role: 'client',

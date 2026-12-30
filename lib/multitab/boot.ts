@@ -1,27 +1,68 @@
 /**
  * @fileoverview Multi-tab DuckDB boot sequence and coordination
- * 
- * This module implements the leader election and heartbeat system that runs
- * in every tab to coordinate shared OPFS-backed DuckDB access across multiple
- * browser tabs in HomeBench.
+ *
+ * Leadership is a Web Lock held for as long as a tab leads. Every other tab
+ * keeps a queued request for the same lock, so the browser promotes exactly
+ * one of them the moment the leader's lock goes away (tab closed, crashed or
+ * reloaded). "Take Control" hands the database over explicitly: the leader
+ * closes its database, then the requesting tab steals the lock.
  */
 
-import { ControlMessage, DEFAULT_MULTITAB_CONFIG, MultiTabConfig, LeaderConnectionError, SqlRequest, SqlResponse } from './types';
+import {
+  ControlMessage,
+  DEFAULT_MULTITAB_CONFIG,
+  MultiTabConfig,
+  LeaderConnectionError,
+  LeaderCrashError,
+  SqlRequest,
+  SqlResponse,
+} from './types';
 import { logger } from '@/lib/logger';
+import { failInflightQueries, initializeClient } from './client';
+import { handleBroadcastQuery } from './leader';
+
+/**
+ * Callbacks the database owner (DuckDBManager) provides for role changes.
+ */
+export interface LeadershipHooks {
+  /** Open the database in this tab. Client queries wait until it settles. */
+  onBecomeLeader: () => Promise<void>;
+  /** Flush and close the database so another tab can open the OPFS file. */
+  onStepDown: () => Promise<void>;
+}
+
+/** How long either side of a handoff waits for the other before giving up. */
+const HANDOFF_TIMEOUT_MS = 10000;
 
 // =============================================================================
 // GLOBAL STATE
 // =============================================================================
 
 let config = DEFAULT_MULTITAB_CONFIG;
+let hooks: LeadershipHooks | null = null;
+let tabId = '';
 let isInitialized = false;
 let isLeader = false;
 let lastHeartbeat = Date.now();
-let channel: BroadcastChannel;
+let channel: BroadcastChannel | null = null;
 let leaderPortFactory: ((port: MessagePort) => void) | null = null;
-let mockPortHandler: ((event: any) => void) | null = null;
+let mockPortHandler: ((event: { data: unknown }) => void) | null = null;
 let heartbeatTimer: number | null = null;
-let livenessTimer: number | null = null;
+/** Settles once this tab's database is open; client queries wait on it. */
+let leaderReady: Promise<void> | null = null;
+/** Whether this tab holds the leadership lock (kept until unload or stolen). */
+let holdsLeadershipLock = false;
+/** Cancels this tab's queued leadership request. */
+let queuedRequest: AbortController | null = null;
+/** Resumes leadership if a tab asked for the database but never took it. */
+let handoffTimer: number | null = null;
+/** Take Control request made by this tab, settled once this tab leads. */
+let pendingHandoff: {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+  timer: number;
+} | null = null;
 
 // =============================================================================
 // LEADER ELECTION & BOOT SEQUENCE
@@ -29,324 +70,360 @@ let livenessTimer: number | null = null;
 
 /**
  * Initialize the multi-tab coordination system.
- * This function should be called once per tab on startup.
- * 
+ * This function should be called once per tab on startup. It resolves once the
+ * role is decided and, for the leader, once its database is open.
+ *
+ * @param leadershipHooks - Opens/closes the database when this tab's role changes
  * @param customConfig - Optional configuration overrides
  */
-export async function boot(customConfig?: Partial<MultiTabConfig>): Promise<void> {
+export async function boot(
+  leadershipHooks: LeadershipHooks,
+  customConfig?: Partial<MultiTabConfig>
+): Promise<void> {
   if (isInitialized) {
     logger.warn('Multi-tab system already initialized');
     return;
   }
 
-  // Merge configuration
   config = { ...DEFAULT_MULTITAB_CONFIG, ...customConfig };
-  
-  // Initialize broadcast channel for control messages
+  hooks = leadershipHooks;
+  tabId = crypto.randomUUID();
   channel = new BroadcastChannel(config.channelName);
-  
+  channel.onmessage = handleControlMessage;
+
   logger.info('Starting multi-tab DuckDB coordination...');
 
-  // Set up heartbeat listener before attempting leadership
-  setupHeartbeatListener();
-  
-  // Add a small random delay to reduce race conditions between tabs
-  const delay = Math.random() * 200; // 0-200ms random delay
-  await new Promise(resolve => setTimeout(resolve, delay));
-  
-  // Wait for leadership election to complete before returning
-  await new Promise<void>((resolve) => {
-    let roleDecided = false;
-    
-    // Set up temporary heartbeat listener
-    const originalHandler = channel.onmessage;
-    channel.onmessage = (event: MessageEvent<ControlMessage>) => {
-      const msg = event.data;
-      if (msg?.type === 'hb' && !roleDecided) {
-        logger.info('Detected existing leader via heartbeat - becoming client');
-        roleDecided = true;
-        isLeader = false;
-        startClient().then(resolve);
-      }
-      // Call original handler if it exists
-      if (originalHandler) {
-        originalHandler.call(channel, event);
-      }
-    };
-    
-    // Wait for potential heartbeats, then attempt leadership if none found
-    setTimeout(() => {
-      if (!roleDecided) {
-        logger.info('No heartbeats detected - attempting leadership');
-        roleDecided = true;
-        attemptLeadership().then(resolve);
-      }
-    }, 200); // Wait 200ms for heartbeats
-  });
-  
+  if (!('locks' in navigator)) {
+    logger.warn('Web Locks API not supported - assuming leadership');
+    await startLeader();
+  } else if (await acquireLeadershipLock({ ifAvailable: true })) {
+    logger.info('Acquired leadership lock');
+    await startLeader();
+  } else {
+    logger.info('Leadership lock held by another tab - becoming client');
+    // Queue first so this tab is promoted as soon as the leader goes away,
+    // even while the client connection is still being established.
+    queueLeadershipRequest();
+    await startClient();
+  }
+
   isInitialized = true;
 }
 
 /**
- * Attempt to acquire leadership via Web Locks API
+ * Request the leadership lock. Resolves `true` once it is granted; the lock is
+ * then held until the page unloads or another tab steals it. Resolves `false`
+ * when the lock is unavailable (`ifAvailable`) or the request was aborted.
  */
-async function attemptLeadership(): Promise<void> {
-  logger.info('Attempting to acquire leadership lock...');
-  
-  // Check if Web Locks API is supported
-  if (!('locks' in navigator)) {
-    logger.warn('Web Locks API not supported - using fallback leader election');
-    // Simple fallback: first tab wins (not ideal but functional)
-    isLeader = true;
-    await startLeader();
-    return;
-  }
-  
-  try {
-    // Query existing locks first
-    const lockState = await navigator.locks.query();
-    logger.debug(`Current locks:`, lockState.held?.map(l => l.name));
-    const existingLock = lockState.held?.find(lock => lock.name === config.lockName);
-    
-    if (existingLock) {
-      logger.info('Leadership lock already held by another tab - becoming client');
-      isLeader = false;
-      await startClient();
-      return;
-    } else {
-      logger.info('No existing leadership lock found - attempting to acquire');
-    }
-    
-    // Try to acquire the lock for the lifetime of this tab
-    const lockPromise = navigator.locks.request(config.lockName, 
-      { mode: 'exclusive', ifAvailable: true }, 
-      async (lock) => {
-        if (lock) {
-          logger.info('Successfully acquired leadership lock');
-          isLeader = true;
-          await startLeader();
-          
-          // Keep the lock for the lifetime of this tab
-          // Return a promise that never resolves to hold the lock
-          return new Promise<void>(() => {
-            // Lock will be automatically released when tab closes
-          });
-        } else {
-          logger.info('Leadership lock already taken - becoming client');
-          isLeader = false;
-          await startClient();
-          return; // Release immediately for clients
+function acquireLeadershipLock(options: LockOptions): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let granted = false;
+    navigator.locks
+      .request(config.lockName, options, (lock) => {
+        if (!lock) {
+          resolve(false);
+          return undefined;
         }
-      }
-    );
-    
-    // Don't await the lock promise if we're the leader (it never resolves)
-    // Just wait a moment for the leader/client determination
-    await new Promise(resolve => setTimeout(resolve, 100));
-  } catch (error) {
-    logger.error('Failed to acquire leadership lock:', error);
-    // Fallback to client mode
-    logger.info('Falling back to client mode');
-    isLeader = false;
-    await startClient();
-  }
+        granted = true;
+        holdsLeadershipLock = true;
+        resolve(true);
+        // Never settles: the lock stays held until the page unloads or another tab steals it
+        return new Promise<void>(() => {});
+      })
+      .catch((error: unknown) => {
+        if (granted) {
+          void handleLockStolen();
+          return;
+        }
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          logger.error('Leadership lock request failed:', error);
+        }
+        resolve(false);
+      });
+  });
 }
 
 /**
- * Set up heartbeat message listener
+ * Wait in line for the leadership lock; the browser grants it when the current
+ * leader's tab closes, crashes or reloads.
  */
-function setupHeartbeatListener(): void {
-  channel.onmessage = (event: MessageEvent<ControlMessage>) => {
-    const msg = event.data;
-    
-    switch (msg.type) {
-      case 'hb':
-        // Update last heartbeat timestamp from leader
-        lastHeartbeat = Date.now();
-        break;
-        
-      case 'connect_ack':
-        // Leader acknowledged our connection request
-        if (leaderPortFactory) {
-          logger.info('Received connection acknowledgment from leader');
-          // Create a mock MessagePort since we're using BroadcastChannel directly
-          const mockPort = {
-            postMessage: (data: any) => {
-              logger.debug('Client sending query:', data);
-              channel.postMessage({ type: 'query', payload: data });
-            },
-            onmessage: null,
-            onmessageerror: null,
-            start: () => {},
-            close: () => {}
-          } as any;
-          
-          // Set up the handler for this mock port so responses get forwarded to it
-          mockPortHandler = (event: any) => {
-            if (mockPort.onmessage) {
-              mockPort.onmessage(event);
-            }
-          };
-          
-          leaderPortFactory(mockPort);
-          leaderPortFactory = null;
-        }
-        break;
-        
-      case 'query_response':
-        // Forward query responses to the client's mock port handler
-        if (!isLeader && mockPortHandler) {
-          // Extract the response data from the broadcast message
-          const { type, ...responseData } = msg;
-          logger.debug('Client received query response:', responseData);
-          mockPortHandler({ data: responseData });
-        }
-        break;
+function queueLeadershipRequest(): void {
+  queuedRequest?.abort();
+  const controller = new AbortController();
+  queuedRequest = controller;
+
+  void acquireLeadershipLock({ signal: controller.signal }).then(async (granted) => {
+    if (!granted) return;
+    if (queuedRequest === controller) queuedRequest = null;
+    logger.info('Leadership lock granted - promoting this tab');
+    try {
+      await startLeader();
+    } catch (error) {
+      logger.error('Failed to start as leader:', error);
     }
-  };
+  });
 }
 
 /**
- * Start liveness monitoring for clients
- * Attempts re-election if leader heartbeat stops
+ * Another tab stole the lock (Take Control). Make sure the database is closed,
+ * then follow the new leader as a client.
  */
-function startLivenessMonitor(): void {
-  livenessTimer = window.setInterval(async () => {
-    if (isLeader) return; // Don't monitor if we're the leader
-    
-    const timeSinceLastHeartbeat = Date.now() - lastHeartbeat;
-    const heartbeatTimeout = config.heartbeatInterval * config.heartbeatGracePeriods;
-    
-    if (timeSinceLastHeartbeat > heartbeatTimeout) {
-      logger.warn('Leader heartbeat lost, attempting re-election...');
-      
-      // Try to become the new leader
-      try {
-        await navigator.locks.request(config.lockName, 
-          { mode: 'exclusive', ifAvailable: true }, 
-          async (lock) => {
-            if (lock) {
-              logger.info('Elected as new leader after crash');
-              isLeader = true;
-              await startLeader();
-              
-              // Stop liveness monitoring since we're now the leader
-              if (livenessTimer) {
-                clearInterval(livenessTimer);
-                livenessTimer = null;
-              }
-            }
-          }
-        );
-      } catch (error) {
-        logger.error('Failed to acquire leadership during re-election:', error);
-      }
-    }
-  }, config.heartbeatInterval);
+async function handleLockStolen(): Promise<void> {
+  holdsLeadershipLock = false;
+  if (handoffTimer !== null) {
+    clearTimeout(handoffTimer);
+    handoffTimer = null;
+  }
+  if (!channel) return; // Shut down
+
+  logger.info('Another tab took control of the database');
+  if (isLeader) {
+    await stepDown();
+  }
+  queueLeadershipRequest();
+  await startClient();
 }
 
 // =============================================================================
-// LEADER STARTUP
+// CONTROL MESSAGES
+// =============================================================================
+
+function handleControlMessage(event: MessageEvent<ControlMessage>): void {
+  const msg = event.data;
+
+  switch (msg.type) {
+    case 'hb':
+      lastHeartbeat = Date.now();
+      break;
+
+    case 'connect':
+      if (isLeader) handleConnectionRequest();
+      break;
+
+    case 'connect_ack':
+      attachLeaderPort();
+      break;
+
+    case 'query':
+      if (isLeader) void handleQueryMessage(msg.payload);
+      break;
+
+    case 'query_response':
+      // Forward query responses to the client's mock port handler
+      if (!isLeader && mockPortHandler) {
+        const { type, ...responseData } = msg;
+        logger.debug('Client received query response:', responseData);
+        mockPortHandler({ data: responseData });
+      }
+      break;
+
+    case 'leader_changed':
+      if (!isLeader) failInflightClientQueries();
+      break;
+
+    case 'handoff_request':
+      void handOffLeadership(msg.from);
+      break;
+
+    case 'handoff_ready':
+      if (msg.to === tabId) void completeHandoff();
+      break;
+  }
+}
+
+// =============================================================================
+// LEADER
 // =============================================================================
 
 /**
- * Initialize this tab as the leader
+ * Lead from this tab: announce it, open the database, and serve client queries.
+ * Resolves once the database is open.
  */
 async function startLeader(): Promise<void> {
+  if (!hooks || !channel) {
+    throw new Error('Multi-tab system not booted');
+  }
   logger.info('Starting as leader tab...');
-  
-  // Start heartbeat broadcasting
+
+  // Flip the role and start opening the database in the same tick, so callers
+  // never observe a leader without a pending database.
+  isLeader = true;
+  leaderReady = hooks.onBecomeLeader();
+
   startHeartbeat();
-  
-  // Set up connection acceptance
-  setupConnectionAcceptance();
-  
-  // Note: Leader DuckDB initialization will be handled by DuckDBManager
-  // to avoid circular dependencies. The manager will call setLeaderDatabase.
-  
-  logger.info('Leader initialization complete');
+  // Queries sent to the previous leader will never be answered.
+  channel.postMessage({ type: 'leader_changed' } satisfies ControlMessage);
+  failInflightClientQueries();
+
+  await leaderReady;
   logger.info('Multi-tab system initialized as LEADER');
+  finishHandoff();
+}
+
+/**
+ * Stop leading and close the database. The lock stays held until the caller
+ * releases it or another tab steals it.
+ */
+async function stepDown(): Promise<void> {
+  isLeader = false;
+  leaderReady = null;
+  stopHeartbeat();
+  try {
+    await hooks?.onStepDown();
+  } catch (error) {
+    logger.error('Failed to close database while stepping down:', error);
+  }
 }
 
 /**
  * Start broadcasting heartbeat messages
  */
 function startHeartbeat(): void {
-  if (heartbeatTimer) {
-    clearInterval(heartbeatTimer);
-  }
-  
+  stopHeartbeat();
   heartbeatTimer = window.setInterval(() => {
-    if (isLeader) {
-      channel.postMessage({ type: 'hb' } as ControlMessage);
-    }
+    channel?.postMessage({ type: 'hb' } satisfies ControlMessage);
   }, config.heartbeatInterval);
 }
 
-/**
- * Set up listener for client connection requests and query messages
- */
-function setupConnectionAcceptance(): void {
-  const originalListener = channel.onmessage;
-  
-  channel.onmessage = (event: MessageEvent<ControlMessage | any>) => {
-    // Call original listener first (for heartbeat handling)
-    if (originalListener) {
-      originalListener.call(channel, event);
-    }
-    
-    const msg = event.data;
-    
-    if (isLeader) {
-      if (msg.type === 'connect') {
-        handleConnectionRequest(event);
-      } else if (msg.type === 'query') {
-        // Handle query messages from clients
-        logger.debug('Leader received query:', msg);
-        handleQueryMessage(msg.payload);
-      }
-    }
-  };
+function stopHeartbeat(): void {
+  if (heartbeatTimer !== null) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
 }
 
 /**
  * Handle incoming client connection requests
  */
-async function handleConnectionRequest(event: MessageEvent<ControlMessage>): Promise<void> {
+function handleConnectionRequest(): void {
   logger.debug('Leader received connection request');
-  
-  // For now, just acknowledge that we're ready to handle queries
-  // Queries will be handled directly via BroadcastChannel
-  channel.postMessage({ type: 'connect_ack' } as ControlMessage);
-  
+
+  // Queries are handled directly via BroadcastChannel; acknowledging tells the
+  // client a leader is listening.
+  channel?.postMessage({ type: 'connect_ack' } satisfies ControlMessage);
+
   logger.info('Client connection acknowledged');
 }
 
 /**
  * Handle query messages from clients via BroadcastChannel
  */
-async function handleQueryMessage(queryData: any): Promise<void> {
+async function handleQueryMessage(queryData: SqlRequest): Promise<void> {
   logger.debug('Leader handling query:', queryData);
-  // Import leader functions to handle the actual query execution
-  const { handleBroadcastQuery } = await import('./leader');
-  
+
   try {
-    await handleBroadcastQuery(queryData, channel);
+    // Client queries can arrive while this tab is still opening its database.
+    await leaderReady;
+    const activeChannel = channel;
+    if (!activeChannel) return;
+    await handleBroadcastQuery(queryData, activeChannel);
     logger.debug('Leader completed query:', queryData.id);
   } catch (error) {
     logger.error('Leader failed to handle query:', error);
-    // Send error response back to client
     const errorResponse: SqlResponse = {
       id: queryData.id,
       ok: false,
       error: error instanceof Error ? error.message : String(error)
     };
-    channel.postMessage({ type: 'query_response', ...errorResponse });
+    channel?.postMessage({ type: 'query_response', ...errorResponse });
   }
 }
 
 // =============================================================================
-// CLIENT STARTUP
+// TAKE CONTROL (HANDOFF)
+// =============================================================================
+
+/**
+ * Ask the current leader to hand the database to this tab ("Take Control").
+ * Resolves once this tab leads with its database open.
+ */
+export function requestLeadership(): Promise<void> {
+  if (isLeader) {
+    return leaderReady ?? Promise.resolve();
+  }
+  if (pendingHandoff) {
+    return pendingHandoff.promise;
+  }
+  const activeChannel = channel;
+  if (!activeChannel || !('locks' in navigator)) {
+    return Promise.reject(new LeaderConnectionError('Multi-tab coordination is not available'));
+  }
+
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  const timer = window.setTimeout(() => {
+    finishHandoff(new LeaderConnectionError('The tab that owns the database did not respond'));
+  }, HANDOFF_TIMEOUT_MS);
+  pendingHandoff = { promise, resolve, reject, timer };
+
+  logger.info('Requesting database control from leader...');
+  activeChannel.postMessage({ type: 'handoff_request', from: tabId } satisfies ControlMessage);
+  return promise;
+}
+
+/**
+ * Leader side of Take Control: close the database, then let the requester
+ * steal the lock. If it never does, resume leading so the database is not
+ * left without an owner.
+ */
+async function handOffLeadership(requester: string): Promise<void> {
+  // Ignore while not leading, while a handoff is underway, or without Web Locks.
+  if (!isLeader || !holdsLeadershipLock) return;
+
+  logger.info('Handing database over to another tab...');
+  await stepDown();
+  channel?.postMessage({ type: 'handoff_ready', to: requester } satisfies ControlMessage);
+
+  handoffTimer = window.setTimeout(() => {
+    handoffTimer = null;
+    if (holdsLeadershipLock && !isLeader) {
+      logger.warn('Handoff was not completed - resuming leadership');
+      startLeader().catch((error) => logger.error('Failed to resume leadership:', error));
+    }
+  }, HANDOFF_TIMEOUT_MS);
+}
+
+/**
+ * Requester side of Take Control: the leader has closed its database, so steal
+ * its lock and open the database here.
+ */
+async function completeHandoff(): Promise<void> {
+  if (!pendingHandoff) return;
+  // Opening the database can take a while; the leader is already waiting on us.
+  clearTimeout(pendingHandoff.timer);
+
+  queuedRequest?.abort();
+  queuedRequest = null;
+  await acquireLeadershipLock({ steal: true });
+
+  try {
+    await startLeader();
+  } catch (error) {
+    finishHandoff(error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
+/**
+ * Settle this tab's pending Take Control request, if any.
+ */
+function finishHandoff(error?: Error): void {
+  const handoff = pendingHandoff;
+  if (!handoff) return;
+  pendingHandoff = null;
+  clearTimeout(handoff.timer);
+  if (error) {
+    handoff.reject(error);
+  } else {
+    handoff.resolve();
+  }
+}
+
+// =============================================================================
+// CLIENT
 // =============================================================================
 
 /**
@@ -354,16 +431,10 @@ async function handleQueryMessage(queryData: any): Promise<void> {
  */
 async function startClient(): Promise<void> {
   logger.info('Starting as client tab...');
-  
-  // Initialize the client's connection to leader
-  const { initializeClient } = await import('./client');
+
   await initializeClient(requestLeaderConnection);
-  
-  logger.info('Client initialization complete');
+
   logger.info('Multi-tab system initialized as CLIENT');
-  
-  // Start liveness monitoring for clients
-  startLivenessMonitor();
 }
 
 /**
@@ -373,15 +444,47 @@ function requestLeaderConnection(callback: (port: MessagePort) => void): void {
   if (!channel) {
     throw new LeaderConnectionError('Broadcast channel not initialized');
   }
-  
+
   leaderPortFactory = callback;
-  
-  // Send connection request
+
   logger.info('Requesting connection to leader...');
-  channel.postMessage({ type: 'connect' } as ControlMessage);
-  
-  // Wait for connect_ack, then simulate a successful connection
-  // For now, we'll use the BroadcastChannel directly instead of MessagePorts
+  channel.postMessage({ type: 'connect' } satisfies ControlMessage);
+}
+
+/**
+ * The leader acknowledged our connection request: hand the client a port that
+ * sends queries over the BroadcastChannel.
+ */
+function attachLeaderPort(): void {
+  const factory = leaderPortFactory;
+  if (isLeader || !factory) return;
+
+  logger.info('Received connection acknowledgment from leader');
+  const mockPort = {
+    postMessage: (data: unknown) => {
+      logger.debug('Client sending query:', data);
+      channel?.postMessage({ type: 'query', payload: data });
+    },
+    onmessage: null as ((event: { data: unknown }) => void) | null,
+    onmessageerror: null,
+    start: () => {},
+    close: () => {}
+  };
+
+  // Responses arrive as `query_response` broadcasts and are forwarded here.
+  mockPortHandler = (event) => mockPort.onmessage?.(event);
+  leaderPortFactory = null;
+  // The client only uses postMessage/onmessage/start/close, which the mock provides.
+  factory(mockPort as unknown as MessagePort);
+}
+
+/**
+ * Reject this tab's in-flight client queries; the leader they were sent to is gone.
+ */
+function failInflightClientQueries(): void {
+  failInflightQueries(
+    new LeaderCrashError('The tab that owns the database changed while the query was running. Run it again.')
+  );
 }
 
 // =============================================================================
@@ -402,26 +505,35 @@ export function getMultiTabState() {
 }
 
 /**
- * Cleanup multi-tab resources
+ * Cleanup multi-tab resources.
+ *
+ * A held leadership lock is kept until the page unloads, so no other tab opens
+ * the database file while this one is being torn down (e.g. during an OPFS
+ * wipe, which reloads the page afterwards).
  */
 export function cleanup(): void {
-  if (heartbeatTimer) {
-    clearInterval(heartbeatTimer);
-    heartbeatTimer = null;
+  stopHeartbeat();
+
+  if (handoffTimer !== null) {
+    clearTimeout(handoffTimer);
+    handoffTimer = null;
   }
-  
-  if (livenessTimer) {
-    clearInterval(livenessTimer);
-    livenessTimer = null;
-  }
-  
+  finishHandoff(new LeaderConnectionError('Multi-tab coordination shut down'));
+
+  queuedRequest?.abort();
+  queuedRequest = null;
+
   try {
     channel?.close();
   } catch {}
-  
+  channel = null;
+
   isInitialized = false;
   isLeader = false;
+  leaderReady = null;
   leaderPortFactory = null;
-  
+  mockPortHandler = null;
+  hooks = null;
+
   logger.info('Multi-tab system cleaned up');
 }

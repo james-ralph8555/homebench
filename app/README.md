@@ -99,10 +99,10 @@ sequenceDiagram
 ## Multi‑Tab Coordination
 
 - Roles: Single leader tab (owns DuckDB + OPFS); client tabs proxy queries.
-- Election: Web Locks API (`homebench:duckdb`) via `lib/multitab/boot.ts`; heartbeats over `BroadcastChannel`.
+- Election: Web Locks API (`homebench:duckdb`) via `lib/multitab/boot.ts`; clients queue for the lock and take over as soon as the leader tab closes or reloads.
 - Transport: Queries stream over a simulated `MessagePort` on `BroadcastChannel`.
 - Streaming: Arrow IPC chunks (default 2MB) or JSON pages (`defaultChunkRows` = 20k). See `lib/multitab/types.ts`.
-- Failover: Clients reconnect with exponential backoff; in‑flight queries error with `LeaderCrashError`.
+- Failover: The promoted tab opens the OPFS database and serves queries; queries in flight to the old leader error with `LeaderCrashError`. "Take Control" in the instrument panel hands the database over from a live leader.
 - API surface: `DuckDBManager.executeQuery/executeStreamingQuery` and `lib/durableOperations` hide leader/client differences.
 
 See `lib/multitab/README.md` for details.

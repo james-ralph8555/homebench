@@ -446,12 +446,10 @@ export const executeReadQuerySequence = async (
   queries: string[]
 ): Promise<unknown[]> => {
   const manager = DuckDBManager.getInstance();
-  const { getMultiTabState } = await import('./multitab/boot');
-  const state = getMultiTabState();
+  const { db } = await manager.getDatabaseState();
 
-  if (state.isLeader) {
+  if (db) {
     // Run all queries on a single connection
-    const db = await manager.getDatabase();
     const conn = await db.connect();
     try {
       const results: unknown[] = [];
@@ -794,18 +792,5 @@ export async function checkConnectionHealth(): Promise<ConnectionHealth> {
       canWrite: false,
       error: `Health check failed: ${error instanceof Error ? error.message : String(error)}`
     };
-  }
-}
-
-/**
- * Force connection recovery (for external triggers)
- */
-export async function forceConnectionRecovery(description = 'Manual recovery'): Promise<boolean> {
-  try {
-    const manager = DuckDBManager.getInstance();
-    return await attemptConnectionRecovery(manager, description);
-  } catch (error) {
-    logger.error('Force connection recovery failed:', error);
-    return false;
   }
 }
