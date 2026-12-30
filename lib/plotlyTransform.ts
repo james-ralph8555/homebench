@@ -129,7 +129,8 @@ function numberFigure(table: ArrowTable): ChartFigure {
   return {
     data: [],
     number,
-    notes: number === inFull ? [] : [inFull],
+    // Below a million, only decimals are left out, which say little next to so many digits
+    notes: unit ? [inFull] : [],
     layout: {
       annotations: [{ text: number, x: 0.5, y: 0.5, xref: 'paper', yref: 'paper', showarrow: false, font: { size: 72 } }],
       xaxis: { visible: false },

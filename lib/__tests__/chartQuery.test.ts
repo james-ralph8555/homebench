@@ -381,7 +381,7 @@ describe('buildFigure', () => {
     };
     expect(number('4211532.55')).toEqual(['4.21M', '4,211,532.55']);
     expect(number('-3.5e9')).toEqual(['-3.5B', '-3,500,000,000']);
-    expect(number('148189.1')).toEqual(['148,189', '148,189.1']);
+    expect(number('148189.1')).toEqual(['148,189']);
     expect(number('5000')).toEqual(['5,000']);
     expect(number('999.987')).toEqual(['999.99']);
     expect(number('0.01234')).toEqual(['0.0123']);
