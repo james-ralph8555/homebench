@@ -479,6 +479,16 @@ export const executeScript = async (
 };
 
 /**
+ * Run a script that reads, and at most creates temporary tables to work with.
+ * They belong to the script's connection and disappear with it, so there is
+ * nothing to save.
+ */
+export const executeTemporaryScript = (
+  statements: readonly string[],
+  { signal, onResult }: { signal: AbortSignal; onResult: (result: StatementResult) => void }
+): Promise<void> => DuckDBManager.getInstance().executeScript(statements, { mode: 'ro', signal, onResult });
+
+/**
  * Executes a read query through the multi-tab system
  */
 export const executeReadQuery = async (

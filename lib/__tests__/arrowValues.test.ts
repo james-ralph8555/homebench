@@ -2,7 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Field, Interval, IntervalUnit, List, makeData, tableFromIPC, Table, Vector } from 'apache-arrow';
 import { openTestDatabase } from '../../test/duckdb';
-import { cellValue, formatCell, namedColumns, toDelimited, toIpc } from '../arrowValues';
+import { cellValue, formatCell, formatJson, jsonValue, namedColumns, toDelimited, toIpc } from '../arrowValues';
 
 let query: (sql: string) => Table;
 beforeAll(async () => {
@@ -108,5 +108,49 @@ describe('toDelimited', () => {
     const columns = namedColumns(query(`SELECT 'a,b' AS x, 'say "hi"' AS y, 'two' || chr(10) || 'lines' AS z, NULL AS n`));
     expect(toDelimited(columns, ',')).toBe('x,y,z,n\n"a,b","say ""hi""","two\nlines",');
     expect(toDelimited(columns, '\t')).toBe('x\ty\tz\tn\na,b\t"say ""hi"""\t"two\nlines"\t');
+  });
+});
+
+describe('jsonValue', () => {
+  it('keeps the structure and the types of nested values', () => {
+    const table = query(`
+      SELECT * FROM (
+        SELECT {'a': 1, 'b': [{'day': DATE '2024-01-02', 'ok': true, 'price': 1.50::DECIMAL(4, 2)}, NULL], 'm': MAP {'k': [1.5]}} AS v
+        UNION ALL SELECT {'a': NULL, 'b': [], 'm': NULL}
+        UNION ALL SELECT NULL
+      )
+    `);
+    const column = table.getChild('v')!;
+    expect([0, 1, 2].map((row) => jsonValue(column, row))).toEqual([
+      { a: 1, b: [{ day: '2024-01-02', ok: true, price: 1.5 }, null], m: { k: [1.5] } },
+      { a: null, b: [], m: null },
+      null,
+    ]);
+  });
+
+  it('writes numbers JSON cannot hold as text', () => {
+    const table = query("SELECT 9007199254740993 AS large, 'NaN'::DOUBLE AS nan, 42::BIGINT AS small");
+    expect(namedColumns(table).map(({ vector }) => jsonValue(vector, 0))).toEqual(['9007199254740993', 'NaN', 42]);
+  });
+});
+
+describe('formatJson', () => {
+  it('keeps short parts on one line and stays valid JSON', () => {
+    const value = { tags: ['a', 'b'], none: [], user: { name: 'A rather long name', address: { city: 'Oslo', zip: '10002', street: 'x' } } };
+    const text = formatJson(value);
+    expect(text).toBe(`{
+  "tags": ["a", "b"],
+  "none": [],
+  "user": {
+    "name": "A rather long name",
+    "address": {
+      "city": "Oslo",
+      "zip": "10002",
+      "street": "x"
+    }
+  }
+}`);
+    expect(JSON.parse(text)).toEqual(value);
+    expect(JSON.parse(formatJson({ a: 'line\nbreak', b: 1 }))).toEqual({ a: 'line\nbreak', b: 1 });
   });
 });

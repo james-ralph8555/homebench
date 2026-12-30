@@ -1,12 +1,23 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ChartColumn, Ellipsis, Play, Sigma, Trash2 } from 'lucide-react';
+import { ChartColumn, Columns3, Download, Ellipsis, Play, Trash2 } from 'lucide-react';
 import { TriangleIcon, RefreshIcon } from './icons';
 import { Button } from '@/components/ui/Button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/DropdownMenu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/DropdownMenu';
 import { useDuckDB } from '@/contexts/DuckDBContext';
 import type { SchemaCatalog } from '@/hooks/useSchemaCatalog';
+import { EXPORT_FORMATS, type ExportFormat } from '@/lib/exportUtils';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { cn, formatRowCount } from '@/lib/utils';
 import { SearchInput } from './SearchInput';
@@ -14,8 +25,9 @@ import { SearchInput } from './SearchInput';
 /** What can be done with a table or view */
 export interface TableActions {
   query: (tableName: string) => void;
-  summarize: (tableName: string) => void;
+  describe: (tableName: string) => void;
   visualize: (tableName: string) => void;
+  export: (tableName: string, format: ExportFormat) => void;
   drop: (table: CatalogTable) => void;
 }
 
@@ -132,8 +144,18 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ catalog, onInser
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="[&_svg]:mr-2 [&_svg]:h-4 [&_svg]:w-4">
                   <DropdownMenuItem onSelect={() => actions.query(table.name)}><Play /> Query first 100 rows</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => actions.summarize(table.name)}><Sigma /> Column statistics</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => actions.describe(table.name)}><Columns3 /> Look at its columns</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => actions.visualize(table.name)}><ChartColumn /> Chart</DropdownMenuItem>
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger><Download /> Export all rows</DropdownMenuSubTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuSubContent>
+                        {EXPORT_FORMATS.map(({ format, label }) => (
+                          <DropdownMenuItem key={format} onSelect={() => actions.export(table.name, format)}>{label}</DropdownMenuItem>
+                        ))}
+                      </DropdownMenuSubContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuSub>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => actions.drop(table)} className="text-red-600 focus:text-red-600 dark:text-red-400">
                     <Trash2 /> Delete {table.kind}…

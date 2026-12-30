@@ -1,14 +1,15 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { ChartColumn, Check, CircleSlash, Copy, LoaderCircle, X } from 'lucide-react';
+import { ChartColumn, Check, CircleSlash, Columns3, Copy, LoaderCircle, Rows3, Table2, X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import type { QueryRun } from '@/hooks/useQueryRunner';
+import type { QueryRun, ResultView } from '@/hooks/useQueryRunner';
 import { namedColumns, toDelimited, toTextRows } from '@/lib/arrowValues';
 import { affectedRows, type StatementResult } from '@/lib/scriptRunner';
 import { isSubquery, statementKeyword } from '@/lib/sqlText';
 import { toast } from '@/lib/toast';
 import { cn, formatDuration, formatRowCount, toErrorMessage } from '@/lib/utils';
+import { ColumnOverview } from './ColumnOverview';
 import { ExportButton } from './ExportButton';
 import { ResultsGrid } from './ResultsGrid';
 
@@ -18,7 +19,15 @@ interface ResultsPanelProps {
   isStale?: boolean;
   theme: 'light' | 'dark';
   onVisualize: (sql: string) => void;
+  /** Keep the result as a table or view */
+  onSaveAsTable: (sql: string) => void;
+  onOpenQuery: (sql: string, label: string) => void;
 }
+
+const VIEWS: { view: ResultView; label: string; icon: typeof Rows3; title: string }[] = [
+  { view: 'rows', label: 'Rows', icon: Rows3, title: 'Show the rows' },
+  { view: 'columns', label: 'Columns', icon: Columns3, title: 'Show what the columns contain. Runs the query again.' },
+];
 
 /** Whether the result is a set of rows rather than DuckDB's confirmation of a command. */
 function hasRows(sql: string, { table }: StatementResult): boolean {
@@ -43,10 +52,14 @@ async function copyRows({ table }: StatementResult): Promise<void> {
   }
 }
 
-export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isStale = false, theme, onVisualize }) => {
+export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isStale = false, theme, onVisualize, onSaveAsTable, onOpenQuery }) => {
   const { statements, results, status } = run;
   const [selected, setSelected] = useState<number | null>(null);
-  useEffect(() => setSelected(null), [run.id]);
+  const [view, setView] = useState<ResultView>(run.initialView);
+  useEffect(() => {
+    setSelected(null);
+    setView(run.initialView);
+  }, [run.id, run.initialView]);
 
   // Open the failed statement, otherwise the last one that returned rows
   const lastWithRows = results.map((result, i) => hasRows(statements[i].text, result)).lastIndexOf(true);
@@ -118,11 +131,32 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isSt
       {result && (hasRows(sql, result) ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground" data-testid="result-summary">
-              {result.truncated ? `First ${formatRowCount(result.table.numRows)} of a larger result` : formatRowCount(result.table.numRows)}
-              {` × ${result.table.numCols} ${result.table.numCols === 1 ? 'column' : 'columns'} · ${formatDuration(result.duration)}`}
-            </p>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              {isSubquery(sql) && (
+                <div role="group" aria-label="View" className="flex rounded-md bg-muted p-0.5">
+                  {VIEWS.map(({ view: option, label, icon: Icon, title }) => (
+                    <button
+                      key={option}
+                      type="button"
+                      aria-pressed={view === option}
+                      onClick={() => setView(option)}
+                      title={title}
+                      className={cn(
+                        'inline-flex h-7 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground',
+                        view === option && 'bg-background text-foreground shadow'
+                      )}
+                    >
+                      <Icon className="h-3.5 w-3.5" /> {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground" data-testid="result-summary">
+                {result.truncated ? `First ${formatRowCount(result.table.numRows)} of a larger result` : formatRowCount(result.table.numRows)}
+                {` × ${result.table.numCols} ${result.table.numCols === 1 ? 'column' : 'columns'} · ${formatDuration(result.duration)}`}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               {isSubquery(sql) && (
                 <Button
                   variant="outline"
@@ -137,6 +171,11 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isSt
               <Button variant="outline" size="sm" onClick={() => void copyRows(result)} disabled={result.table.numRows === 0}>
                 <Copy className="h-3.5 w-3.5" /> Copy
               </Button>
+              {isSubquery(sql) && (
+                <Button variant="outline" size="sm" onClick={() => onSaveAsTable(sql)} title="Keep this result as a table or view">
+                  <Table2 className="h-3.5 w-3.5" /> Save as table
+                </Button>
+              )}
               {isSubquery(sql) && <ExportButton query={sql} />}
             </div>
           </div>
@@ -144,6 +183,8 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isSt
             <pre className="min-h-0 flex-1 overflow-auto rounded-md border p-3 font-mono text-xs leading-relaxed">
               {toTextRows(result.table).map((row) => row.explain_value).join('\n')}
             </pre>
+          ) : view === 'columns' && isSubquery(sql) ? (
+            <ColumnOverview key={`${run.id}-${index}`} sql={sql} table={result.table} onOpenQuery={onOpenQuery} />
           ) : (
             <ResultsGrid key={`${run.id}-${index}`} data={result.table} theme={theme} />
           )}

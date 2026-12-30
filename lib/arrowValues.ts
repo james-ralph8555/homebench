@@ -42,7 +42,20 @@ function formatIntervalOrNested(column: Vector, row: number): string {
     return `{${type.children.map(({ name }, i) => `'${name}': ${cell(column.getChildAt(i)!, row)}`).join(', ')}}`;
   }
 
-  // Find the row's chunk, and where the chunk's items start in the column of all items
+  if (DataType.isInterval(type)) {
+    const { chunk, index } = locate(column, row);
+    return formatInterval(chunk.values.subarray(index * INTERVAL_WORDS, (index + 1) * INTERVAL_WORDS));
+  }
+  const { items, rows } = itemsOf(column, row);
+  if (DataType.isMap(type)) {
+    const [keys, values] = [items.getChildAt(0)!, items.getChildAt(1)!];
+    return `{${rows.map((item) => `${cell(keys, item)}=${cell(values, item)}`).join(', ')}}`;
+  }
+  return `[${rows.map((item) => cell(items, item)).join(', ')}]`;
+}
+
+/** The chunk a row is in, its position there, and how many list items the chunks before hold. */
+function locate(column: Vector, row: number): { chunk: Data; index: number; itemsBefore: number } {
   let index = row;
   let itemsBefore = 0;
   let chunk: Data = column.data[0];
@@ -52,18 +65,52 @@ function formatIntervalOrNested(column: Vector, row: number): string {
     index -= data.length;
     itemsBefore += data.children[0]?.length ?? 0;
   }
-  if (DataType.isInterval(type)) return formatInterval(chunk.values.subarray(index * INTERVAL_WORDS, (index + 1) * INTERVAL_WORDS));
+  return { chunk, index, itemsBefore };
+}
 
+/** The items of a list or map: the column that holds them, and which of its rows they are. */
+function itemsOf(column: Vector, row: number): { items: Vector; rows: number[] } {
+  const { type } = column;
+  const { chunk, index, itemsBefore } = locate(column, row);
   const [start, end] = DataType.isFixedSizeList(type)
     ? [index * type.listSize, (index + 1) * type.listSize]
     : [chunk.valueOffsets[index], chunk.valueOffsets[index + 1]];
-  const items = column.getChildAt(0)!;
-  const itemRows = Array.from({ length: end - start }, (_, i) => itemsBefore + start + i);
-  if (DataType.isMap(type)) {
-    const [keys, values] = [items.getChildAt(0)!, items.getChildAt(1)!];
-    return `{${itemRows.map((item) => `${cell(keys, item)}=${cell(values, item)}`).join(', ')}}`;
+  return { items: column.getChildAt(0)!, rows: Array.from({ length: end - start }, (_, i) => itemsBefore + start + i) };
+}
+
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+/** A cell as JSON: nested values as objects and arrays, numbers as far as JSON has them, everything else as text. */
+export function jsonValue(column: Vector, row: number): JsonValue {
+  const { type } = column;
+  if (!column.isValid(row)) return null;
+  if (DataType.isStruct(type)) {
+    return Object.fromEntries(type.children.map(({ name }, i) => [name, jsonValue(column.getChildAt(i)!, row)]));
   }
-  return `[${itemRows.map((item) => cell(items, item)).join(', ')}]`;
+  if (DataType.isList(type) || DataType.isFixedSizeList(type)) {
+    const { items, rows } = itemsOf(column, row);
+    return rows.map((item) => jsonValue(items, item));
+  }
+  if (DataType.isMap(type)) {
+    const { items, rows } = itemsOf(column, row);
+    return Object.fromEntries(rows.map((item) => [formatCell(items.getChildAt(0)!, item) ?? 'NULL', jsonValue(items.getChildAt(1)!, item)]));
+  }
+  if (DataType.isBool(type)) return column.get(row) as boolean;
+  const value = cellValue(column, row);
+  // JSON has no NaN or infinity, and readers round integers this large
+  return typeof value === 'bigint' || (typeof value === 'number' && !Number.isFinite(value)) ? String(value) : value;
+}
+
+/** JSON over several lines, except for parts short enough to read in one. */
+export function formatJson(value: JsonValue, indent = ''): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  const inner = `${indent}  `;
+  const [open, close, entries, inline] = Array.isArray(value)
+    ? ['[', ']', value.map((item) => formatJson(item, inner)), `[${value.map((item) => formatJson(item)).join(', ')}]`]
+    : ['{', '}', Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}: ${formatJson(item, inner)}`),
+      `{ ${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}: ${formatJson(item)}`).join(', ')} }`];
+  if (entries.length === 0) return open + close;
+  return inline.length <= 40 && !inline.includes('\n') ? inline : `${open}\n${inner}${entries.join(`,\n${inner}`)}\n${indent}${close}`;
 }
 
 /** Numbers as numbers, everything else as its text. */
@@ -87,6 +134,17 @@ export interface NamedColumn {
 
 export function namedColumns(table: ArrowTable): NamedColumn[] {
   return table.schema.fields.map(({ name }, i) => ({ name, vector: table.getChildAt(i)! }));
+}
+
+/** Column names with a number added to repeated ones, like DuckDB does it: `id`, `id_1`. */
+export function uniqueNames(columns: readonly Pick<NamedColumn, 'name'>[]): string[] {
+  const used = new Set<string>();
+  return columns.map(({ name }) => {
+    let unique = name;
+    for (let n = 1; used.has(unique); n++) unique = `${name}_${n}`;
+    used.add(unique);
+    return unique;
+  });
 }
 
 /** Rows as `{ column: text }`, for small previews. */

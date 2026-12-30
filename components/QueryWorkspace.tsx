@@ -12,6 +12,7 @@ import type { SchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { locateError } from '@/lib/sqlText';
 import { cn } from '@/lib/utils';
 import { EditorStatus } from './EditorStatus';
+import { ErrorBoundary } from './ErrorBoundary';
 import type { TableActions } from './SchemaExplorer';
 import { SidebarSection } from './SidebarSection';
 import type { ErrorMarker, RunTarget, SQLEditorHandle } from './SQLEditor';
@@ -50,8 +51,9 @@ interface QueryWorkspaceProps {
   onRun: (target: RunTarget) => void;
   onExplain: (analyze: boolean) => void;
   onSave: () => void;
-  onOpenQuery: (query: QueryToOpen) => void;
+  onOpenQuery: (query: QueryToOpen, isRun?: boolean) => void;
   onVisualize: (sql: string) => void;
+  onSaveAsTable: (sql: string) => void;
   onImportData: () => void;
   onLoadSampleData: () => void;
 }
@@ -72,6 +74,7 @@ export const QueryWorkspace: React.FC<QueryWorkspaceProps> = ({
   onSave,
   onOpenQuery,
   onVisualize,
+  onSaveAsTable,
   onImportData,
   onLoadSampleData,
 }) => {
@@ -207,9 +210,18 @@ export const QueryWorkspace: React.FC<QueryWorkspaceProps> = ({
         {/* Everything below the editor belongs to the results; only they scroll */}
         <div className="mt-1 flex flex-1 flex-col lg:min-h-72">
           {visibleRun ? (
-            <Suspense fallback={<div className="flex-1 animate-pulse rounded-lg bg-muted/40" />}>
-              <ResultsPanel run={visibleRun} isStale={isWaitingForResults} theme={theme} onVisualize={onVisualize} />
-            </Suspense>
+            <ErrorBoundary name="The result" resetKey={visibleRun.id}>
+              <Suspense fallback={<div className="flex-1 animate-pulse rounded-lg bg-muted/40" />}>
+                <ResultsPanel
+                  run={visibleRun}
+                  isStale={isWaitingForResults}
+                  theme={theme}
+                  onVisualize={onVisualize}
+                  onSaveAsTable={onSaveAsTable}
+                  onOpenQuery={(sql, label) => onOpenQuery({ sql, label }, true)}
+                />
+              </Suspense>
+            </ErrorBoundary>
           ) : catalog.isLoaded && catalog.tables.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-dashed px-6 py-12 text-center">
               <div>

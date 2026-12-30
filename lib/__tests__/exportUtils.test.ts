@@ -37,6 +37,7 @@ beforeEach(() => {
 describe('suggestFileName', () => {
   it('names the file after the table, if there is one', () => {
     expect(suggestFileName('SELECT * FROM "MyTable" WHERE id=1', 'CSV')).toMatch(/^MyTable_.*\.csv$/);
+    expect(suggestFileName('FROM "my ""big""/table"', 'XLSX')).toMatch(/^my _big__table_\d.*\.xlsx$/);
     expect(suggestFileName('SELECT 1', 'JSON')).toMatch(/^query_result_.*\.json$/);
   });
 });

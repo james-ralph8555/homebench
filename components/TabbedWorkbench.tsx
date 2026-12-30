@@ -12,6 +12,7 @@ import { useQueryTabs, type QueryToOpen } from '@/hooks/useQueryTabs';
 import { useSchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { executeDurableWrite } from '@/lib/durableOperations';
 import { logger } from '@/lib/logger';
+import { tableNameFor } from '@/lib/dataImport';
 import { addQueryToHistory, getAllQueries, updateQuery, type SavedChart } from '@/lib/queryStore';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { formatIdent, isReadStatement, isSubquery, quoteIdent, splitStatements, statementKeyword } from '@/lib/sqlText';
@@ -19,10 +20,13 @@ import { toast } from '@/lib/toast';
 import { formatDuration, formatRowCount, toErrorMessage } from '@/lib/utils';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { Button } from '@/components/ui/Button';
+import { ErrorBoundary } from './ErrorBoundary';
+import { exportWithNotice } from './ExportButton';
 import { FileDropOverlay } from './FileDropOverlay';
 import { InstrumentPanel } from './InstrumentPanel';
 import { QueryWorkspace } from './QueryWorkspace';
 import { SaveQueryDialog } from './SaveQueryDialog';
+import { SaveTableDialog } from './SaveTableDialog';
 import type { TableActions } from './SchemaExplorer';
 import type { RunTarget, SQLEditorHandle } from './SQLEditor';
 import { Toaster } from './Toaster';
@@ -78,6 +82,7 @@ export const TabbedWorkbench: React.FC = () => {
   const [chart, setChart] = useState<ChartState>({ source: null, config: null });
   const [previewTable, setPreviewTable] = useState<string | null>(null);
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
+  const [sqlForTable, setSqlForTable] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   // Default values that are the same on server and client to avoid hydration mismatches
   const [modifierKey, setModifierKey] = useState('Ctrl+');
@@ -177,17 +182,14 @@ export const TabbedWorkbench: React.FC = () => {
     if (statement) void execute(activeTab.id, [{ ...statement, text: `EXPLAIN ${analyze ? 'ANALYZE ' : ''}${statement.text}` }]);
   };
 
-  const openQuery = useCallback((query: QueryToOpen) => {
+  const openQuery = useCallback((query: QueryToOpen, isRun = false, view?: ResultView) => {
     setPage('query');
-    return openTab(query);
-  }, [openTab]);
-  const openSql = useCallback((sql: string, label?: string) => void openQuery({ sql, label }), [openQuery]);
+    const tabId = openTab(query);
+    if (isRun) void execute(tabId, splitStatements(query.sql), view);
+  }, [openTab, execute]);
+  const openSql = useCallback((sql: string, label?: string) => openQuery({ sql, label }), [openQuery]);
 
-  const openAndRun = useCallback((sql: string, label: string, view?: ResultView) => {
-    void execute(openQuery({ sql, label }), splitStatements(sql), view);
-  }, [openQuery, execute]);
-
-  const queryTable = useCallback((name: string) => openAndRun(firstRowsSql(name), name), [openAndRun]);
+  const queryTable = useCallback((name: string) => openQuery({ sql: firstRowsSql(name), label: name }, true), [openQuery]);
 
   const visualizeTable = useCallback((name: string) => {
     setChart({ source: { kind: 'table', name }, config: null });
@@ -223,10 +225,11 @@ export const TabbedWorkbench: React.FC = () => {
 
   const tableActions = useMemo<TableActions>(() => ({
     query: queryTable,
-    summarize: (name) => openAndRun(`SUMMARIZE ${formatIdent(name)};`, `${name} statistics`),
+    describe: (name) => openQuery({ sql: `SELECT *\nFROM ${formatIdent(name)};`, label: `${name} columns` }, true, 'columns'),
     visualize: visualizeTable,
+    export: (name, format) => void exportWithNotice(`FROM ${quoteIdent(name)}`, format),
     drop: (table) => void dropTable(table),
-  }), [queryTable, openAndRun, visualizeTable, dropTable]);
+  }), [queryTable, openQuery, visualizeTable, dropTable]);
 
   /** Update the saved query of the visible tab, or ask for a name if it has none. */
   const saveQuery = useCallback(async () => {
@@ -342,21 +345,23 @@ export const TabbedWorkbench: React.FC = () => {
         )}
 
         <TabsContent value="upload" className={`space-y-6 ${PAGE_CLASSES}`}>
-          <Suspense fallback={<div className="animate-pulse stable-skeleton-uploader" />}>
-            <FileUploader
-              imports={imports}
-              onPreview={setPreviewTable}
-              onQuery={queryTable}
-              onVisualize={visualizeTable}
-            />
-          </Suspense>
-
-          {/* Preview of the latest import, unless column types are being reviewed */}
-          {preview && imports.reviews.length === 0 && (
-            <Suspense fallback={<div className="animate-pulse stable-skeleton-preview" />}>
-              <DataPreview table={preview} />
+          <ErrorBoundary name="The import page">
+            <Suspense fallback={<div className="animate-pulse stable-skeleton-uploader" />}>
+              <FileUploader
+                imports={imports}
+                onPreview={setPreviewTable}
+                onQuery={queryTable}
+                onVisualize={visualizeTable}
+              />
             </Suspense>
-          )}
+
+            {/* Preview of the latest import, unless column types are being reviewed */}
+            {preview && imports.reviews.length === 0 && (
+              <Suspense fallback={<div className="animate-pulse stable-skeleton-preview" />}>
+                <DataPreview table={preview} />
+              </Suspense>
+            )}
+          </ErrorBoundary>
         </TabsContent>
 
         {/* Stays mounted so the editor keeps its undo history and the results their scroll position */}
@@ -376,41 +381,46 @@ export const TabbedWorkbench: React.FC = () => {
             onSave={saveQuery}
             onOpenQuery={openQuery}
             onVisualize={visualizeQuery}
+            onSaveAsTable={setSqlForTable}
             onImportData={showImport}
             onLoadSampleData={imports.importSampleData}
           />
         </TabsContent>
 
         <TabsContent value="visualization" className={PAGE_CLASSES}>
-          <Suspense fallback={<div className="animate-pulse stable-skeleton-visualization" />}>
-            <Visualization
-              state={chart}
-              onStateChange={setChart}
-              tables={catalog.tables}
-              latestQuery={latestQuery}
-              theme={theme}
-              useWebGL={useWebGL}
-              maxPoints={chartRowLimit}
-              onOpenQuery={openSql}
-              onImportData={showImport}
-              onShowDashboard={showDashboard}
-            />
-          </Suspense>
+          <ErrorBoundary name="The chart">
+            <Suspense fallback={<div className="animate-pulse stable-skeleton-visualization" />}>
+              <Visualization
+                state={chart}
+                onStateChange={setChart}
+                tables={catalog.tables}
+                latestQuery={latestQuery}
+                theme={theme}
+                useWebGL={useWebGL}
+                maxPoints={chartRowLimit}
+                onOpenQuery={openSql}
+                onImportData={showImport}
+                onShowDashboard={showDashboard}
+              />
+            </Suspense>
+          </ErrorBoundary>
         </TabsContent>
 
         <TabsContent value="dashboard" className={PAGE_CLASSES}>
-          <Suspense fallback={<div className="animate-pulse stable-skeleton-visualization" />}>
-            <Dashboard
-              catalog={catalog}
-              theme={theme}
-              maxPoints={chartRowLimit}
-              onNewChart={newChart}
-              onEditChart={editChart}
-              onOpenQuery={openSql}
-              onImportData={showImport}
-              onLoadSampleData={imports.importSampleData}
-            />
-          </Suspense>
+          <ErrorBoundary name="The dashboard">
+            <Suspense fallback={<div className="animate-pulse stable-skeleton-visualization" />}>
+              <Dashboard
+                catalog={catalog}
+                theme={theme}
+                maxPoints={chartRowLimit}
+                onNewChart={newChart}
+                onEditChart={editChart}
+                onOpenQuery={openSql}
+                onImportData={showImport}
+                onLoadSampleData={imports.importSampleData}
+              />
+            </Suspense>
+          </ErrorBoundary>
         </TabsContent>
       </Tabs>
 
@@ -420,6 +430,20 @@ export const TabbedWorkbench: React.FC = () => {
           suggestedName={/^Query \d+$/.test(activeTab.label) ? '' : activeTab.label}
           onClose={() => setIsSaveDialogOpen(false)}
           onSaved={(savedQueryId, label) => updateTab(activeTab.id, { savedQueryId, label })}
+        />
+      )}
+
+      {sqlForTable !== null && (
+        <SaveTableDialog
+          sql={sqlForTable}
+          suggestedName={tableNameFor(activeTab.label).toLowerCase()}
+          tables={catalog.tables}
+          onClose={() => setSqlForTable(null)}
+          onSaved={(name) => {
+            setSqlForTable(null);
+            void refreshCatalog();
+            toast({ variant: 'success', title: `Created ${name}`, action: { label: 'Query', onClick: () => queryTable(name) } });
+          }}
         />
       )}
 
