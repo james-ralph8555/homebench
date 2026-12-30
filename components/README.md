@@ -38,7 +38,7 @@ graph TD
 ## Key Components
 
 - `TabbedWorkbench`: Main UI orchestrator for upload → query → results; lazy-loads heavy children.
-- `SQLEditor`: CodeMirror-based SQL editor with schema-aware autocomplete, debounced input, and one-dark theme.
+- `SQLEditor`: CodeMirror-based SQL editor with schema-aware autocomplete and one-dark theme.
 - `ResultsGrid`: AG Grid with virtualization; imports its own theme CSS.
 - `ExplainPanel`: Runs EXPLAIN/EXPLAIN ANALYZE for the current query and renders plan text with loading/error states. Parses JSON explain internally for future visualizations.
 - `Visualization`: The main component that renders the chart. It receives the query results and chart configuration.
@@ -55,7 +55,7 @@ graph TD
 - `MemoryUsageBar`: Displays memory usage and environment details; used within `InstrumentPanel`.
 - `ExportButton`: Export current results to supported formats.
 - `CollapsibleSidebar`: Reusable collapsible wrapper for side panels.
-- `TabbedSQLEditor`: Manages multiple SQL editor tabs, allowing users to switch between and manage different queries.
+- `TabbedSQLEditor`: Manages multiple SQL editor tabs, allowing users to switch between and manage different queries. Saves tabs to IndexedDB 300ms after the last edit, writes pending edits immediately when the page is hidden or unloaded (with a synchronous `localStorage` backup in case a reload cuts the IndexedDB write off), and reports pending saves through `onSavingChange`.
 - `ChartConfigModal`: A modal dialog for advanced chart configuration options.
 - `ChartExportButton`: Provides functionality to export the generated chart.
 - `ChartTypeSelector`: Allows users to select and change the type of chart to display.
@@ -109,7 +109,7 @@ Location: `components/SQLEditor.tsx` (client component)
 
 - Props: `value: string`, `onChange(value: string) => void`, `className?: string`.
 - Autocomplete: Loads DuckDB schema from `information_schema.tables/columns` and builds a CodeMirror schema map with both `main.<table>` and unqualified `<table>` keys. Results are cached in‑memory for 5 seconds to avoid excessive queries.
-- Performance: Uses a 150ms debounced `onChange` (via `@/lib/performanceUtils`) while also updating the parent immediately for UI responsiveness.
+- Change handling: Passes every CodeMirror change straight to `onChange`. Do not add a second, delayed `onChange` call: it lands after newer keystrokes and rewinds the editor.
 - SQL setup: `@codemirror/lang-sql` with `upperCaseKeywords: true` and `defaultSchema: 'main'`; line wrapping enabled.
 - Theme and fonts: `@codemirror/theme-one-dark` with editor theming for 14px mono (`--font-jetbrains-mono`) and comfortable padding/line‑height.
 - Basic features: Line numbers, fold gutter, bracket matching, close brackets, and autocompletion enabled; drop cursor disabled; selection match highlight disabled for performance.

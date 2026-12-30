@@ -106,7 +106,7 @@ npm start
 - `TabbedWorkbench` (`components/TabbedWorkbench.tsx`): Main UI orchestrating all features
 - `FileUploader` (`components/FileUploader.tsx`): File ingestion with shadcn/ui components
 - `SchemaPreviewInline` (`components/SchemaPreviewInline.tsx`): Inline schema detection and type override workflow with live converted sample preview (uses `lib/durableOperations.executeReadQuery` with `TRY_CAST`).
-- `SQLEditor` (`components/SQLEditor.tsx`): CodeMirror-based SQL editor with debounced input
+- `SQLEditor` (`components/SQLEditor.tsx`): CodeMirror-based SQL editor
 - `ResultsGrid` (`components/ResultsGrid.tsx`): AG Grid virtualized results display
 - `SchemaExplorer` (`components/SchemaExplorer.tsx`): Database schema browser with caching
 

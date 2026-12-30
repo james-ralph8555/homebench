@@ -94,7 +94,6 @@ export const TabbedWorkbench: React.FC = () => {
     chartConfig?: any;
     chartType?: string;
   }>({});
-  const typingTimerRef = React.useRef<NodeJS.Timeout | null>(null);
 
   // Explain state
   const [showExplain, setShowExplain] = useState(false);
@@ -552,14 +551,8 @@ export const TabbedWorkbench: React.FC = () => {
                   <Suspense fallback={<div className="animate-pulse stable-skeleton-editor" />}>
                     <TabbedSQLEditor 
                       value={sql} 
-                      onChange={(val) => {
-                        setSql(val);
-                        if (typingTimerRef.current) {
-                          clearTimeout(typingTimerRef.current);
-                        }
-                        setTyping(true);
-                        typingTimerRef.current = setTimeout(() => setTyping(false), 1000);
-                      }} 
+                      onChange={setSql}
+                      onSavingChange={setTyping}
                       useMobilePlaceholder={isToolbarOverflowing} 
                     />
                   </Suspense>

@@ -6,7 +6,6 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/Tabs';
 import { Button } from '@/components/ui/Button';
 import { XIcon, PlusIcon, GripVerticalIcon } from './icons';
 import { getPreference, setPreference } from '@/lib/queryStore';
-import { debounce } from '@/lib/performanceUtils';
 
 interface SQLTab {
   id: string;
@@ -14,27 +13,80 @@ interface SQLTab {
   content: string;
 }
 
+type EditorState = {
+  tabs: SQLTab[];
+  activeTabId: string;
+  nextTabId: number;
+  // height?: number; // Not required for spec, can add later
+};
+
 interface TabbedSQLEditorProps {
   value: string;
   onChange: (value: string) => void;
   className?: string;
   useMobilePlaceholder?: boolean;
+  /** Called with `true` while edits are not yet persisted, `false` once they are. */
+  onSavingChange?: (pending: boolean) => void;
+}
+
+// Persisted editor state key
+const PREF_KEY = 'editorState';
+// Delay after the last edit before writing to IndexedDB
+const SAVE_DELAY_MS = 300;
+
+// Latest editor state for this page session. The editor unmounts whenever the
+// Query Editor tab is hidden; remounting from this snapshot avoids restoring an
+// older IndexedDB copy over what was just typed.
+let sessionEditorState: EditorState | null = null;
+
+// Synchronous backup of edits not yet confirmed in IndexedDB. Written when the
+// page is hidden or unloaded, because a reload can cut off an IndexedDB write.
+const PENDING_EDITS_KEY = 'homebench:pendingEditorState';
+
+function isEditorState(value: unknown): value is EditorState {
+  return (
+    typeof value === 'object' && value !== null &&
+    'tabs' in value && Array.isArray(value.tabs) &&
+    'activeTabId' in value && typeof value.activeTabId === 'string' &&
+    'nextTabId' in value && typeof value.nextTabId === 'number'
+  );
+}
+
+function readPendingEdits(): EditorState | null {
+  try {
+    const raw = localStorage.getItem(PENDING_EDITS_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isEditorState(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePendingEdits(state: EditorState): void {
+  try {
+    localStorage.setItem(PENDING_EDITS_KEY, JSON.stringify(state));
+  } catch {}
+}
+
+function clearPendingEdits(): void {
+  try {
+    localStorage.removeItem(PENDING_EDITS_KEY);
+  } catch {}
 }
 
 export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
   value,
   onChange,
   className = '',
-  useMobilePlaceholder
+  useMobilePlaceholder,
+  onSavingChange
 }) => {
-  // Persisted editor state key
-  const PREF_KEY = 'editorState';
-
-  const [tabs, setTabs] = useState<SQLTab[]>([
-    { id: '1', label: 'Query 1', content: value }
-  ]);
-  const [activeTab, setActiveTab] = useState<string>('1');
-  const [nextTabId, setNextTabId] = useState(2);
+  const [tabs, setTabs] = useState<SQLTab[]>(() =>
+    sessionEditorState?.tabs ?? [{ id: '1', label: 'Query 1', content: value }]
+  );
+  const [activeTab, setActiveTab] = useState<string>(() => sessionEditorState?.activeTabId ?? '1');
+  const [nextTabId, setNextTabId] = useState(() => sessionEditorState?.nextTabId ?? 2);
   const [height, setHeight] = useState(360);
   const [isResizing, setIsResizing] = useState(false);
   const resizeRef = useRef<HTMLDivElement>(null);
@@ -42,7 +94,7 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
   const startHeightRef = useRef<number>(0);
   const isHydratedRef = useRef<boolean>(false);
   const userEditedRef = useRef<boolean>(false);
-  const activeTabRef = useRef<string>('1');
+  const activeTabRef = useRef<string>(activeTab);
   const lastUserEditRef = useRef<string | null>(null);
   // Track initial and latest parent-provided value to prevent overwriting active typing on restore
   const initialValueRef = useRef<string>(value);
@@ -56,21 +108,94 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
     activeTabRef.current = activeTab;
   }, [activeTab]);
 
-  type EditorState = {
-    tabs: SQLTab[];
-    activeTabId: string;
-    nextTabId: number;
-    // height?: number; // Not required for spec, can add later
-  };
+  // Latest committed editor state; saves read it when they run, so a save
+  // never persists content older than what is on screen.
+  const editorStateRef = useRef<EditorState>({ tabs, activeTabId: activeTab, nextTabId });
+  React.useEffect(() => {
+    const state: EditorState = { tabs, activeTabId: activeTab, nextTabId };
+    editorStateRef.current = state;
+    if (isHydratedRef.current) sessionEditorState = state;
+  }, [tabs, activeTab, nextTabId]);
+
+  const onSavingChangeRef = useRef(onSavingChange);
+  React.useEffect(() => {
+    onSavingChangeRef.current = onSavingChange;
+  }, [onSavingChange]);
+
+  const saveTimerRef = useRef<number | null>(null);
+  // Writes are chained so they land in IndexedDB in order
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const writesInFlightRef = useRef(0);
+
+  // Write a pending save now (no-op when nothing is pending)
+  const flushSave = useCallback(() => {
+    if (saveTimerRef.current === null) return;
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+
+    const state = editorStateRef.current;
+    writesInFlightRef.current += 1;
+    saveQueueRef.current = saveQueueRef.current
+      .then(() => setPreference(PREF_KEY, state))
+      .then(
+        () => true,
+        (e: unknown) => {
+          console.warn('Failed to persist editor state:', e);
+          return false;
+        }
+      )
+      .then((saved) => {
+        writesInFlightRef.current -= 1;
+        // Still saving if more edits were scheduled or written meanwhile
+        if (saveTimerRef.current !== null || writesInFlightRef.current > 0) return;
+        if (saved) clearPendingEdits();
+        onSavingChangeRef.current?.(false);
+      });
+  }, []);
+
+  // Persist the latest state shortly after the last change
+  const scheduleSave = useCallback(() => {
+    if (!isHydratedRef.current) return;
+    window.clearTimeout(saveTimerRef.current ?? undefined);
+    saveTimerRef.current = window.setTimeout(flushSave, SAVE_DELAY_MS);
+    onSavingChangeRef.current?.(true);
+  }, [flushSave]);
+
+  // Never drop pending edits when the page is hidden, closed, or reloaded, or
+  // when the editor unmounts
+  React.useEffect(() => {
+    const backUpPendingEdits = () => {
+      if (saveTimerRef.current === null && writesInFlightRef.current === 0) return;
+      flushSave();
+      // The IndexedDB write may not finish before the page goes away
+      writePendingEdits(editorStateRef.current);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') backUpPendingEdits();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', backUpPendingEdits);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', backUpPendingEdits);
+      flushSave();
+    };
+  }, [flushSave]);
 
   // Restore editor state from IndexedDB (Dexie preferences)
   React.useEffect(() => {
+    // Remount within this page session: state was initialized from the snapshot
+    if (sessionEditorState) {
+      isHydratedRef.current = true;
+      return;
+    }
     let cancelled = false;
+    // Edits a reload cut off from IndexedDB are newer than its copy
+    const pendingEdits = readPendingEdits();
     (async () => {
       try {
-        const saved = await getPreference<EditorState | null>(PREF_KEY, null);
+        const saved = pendingEdits ?? await getPreference<EditorState | null>(PREF_KEY, null);
         if (cancelled || !saved) {
-          isHydratedRef.current = true;
           return;
         }
         const savedTabs = saved.tabs && saved.tabs.length > 0 ? saved.tabs : [{ id: '1', label: 'Query 1', content: value }];
@@ -98,21 +223,17 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
         // If anything goes wrong, proceed with defaults
         console.warn('Failed to restore editor state:', e);
       } finally {
-        isHydratedRef.current = true;
+        if (!cancelled) {
+          isHydratedRef.current = true;
+          // Edits made before hydration were not scheduled for saving, and
+          // recovered edits still need to reach IndexedDB
+          if (userEditedRef.current || pendingEdits) scheduleSave();
+        }
       }
     })();
     return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Debounced saver to limit IndexedDB writes while typing
-  const persistState = React.useMemo(() => debounce(async (state: EditorState) => {
-    try {
-      await setPreference(PREF_KEY, state);
-    } catch (e) {
-      console.warn('Failed to persist editor state:', e);
-    }
-  }, 1000), []);
 
   // Update the active tab's content when value prop changes from parent (not from our own edit)
   React.useEffect(() => {
@@ -128,18 +249,14 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
     );
   }, [value]);
 
-  // Note: We persist explicitly after user edits to avoid frequent status flashing.
-
   const handleTabChange = useCallback((tabId: string) => {
     const tab = tabs.find(t => t.id === tabId);
     if (tab) {
       setActiveTab(tabId);
       onChange(tab.content);
-      // Persist active tab switch (lightweight)
-      const nextState: EditorState = { tabs, activeTabId: tabId, nextTabId };
-      if (isHydratedRef.current) persistState(nextState);
+      scheduleSave();
     }
-  }, [tabs, onChange, persistState, nextTabId]);
+  }, [tabs, onChange, scheduleSave]);
 
   const handleTabContentChange = useCallback((newContent: string) => {
     userEditedRef.current = true;
@@ -150,14 +267,8 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
       )
     );
     onChange(newContent);
-    // Persist after user edit (debounced)
-    const nextState: EditorState = {
-      tabs: tabs.map(t => t.id === activeTab ? { ...t, content: newContent } : t),
-      activeTabId: activeTab,
-      nextTabId
-    };
-    if (isHydratedRef.current) persistState(nextState);
-  }, [activeTab, onChange, persistState, tabs, nextTabId]);
+    scheduleSave();
+  }, [activeTab, onChange, scheduleSave]);
 
   const addNewTab = useCallback(() => {
     const newTab: SQLTab = {
@@ -169,10 +280,8 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
     setNextTabId(prev => prev + 1);
     setActiveTab(newTab.id);
     onChange('');
-    // Persist structural change
-    const nextState: EditorState = { tabs: [...tabs, newTab], activeTabId: newTab.id, nextTabId: nextTabId + 1 };
-    if (isHydratedRef.current) persistState(nextState);
-  }, [nextTabId, onChange, persistState, tabs]);
+    scheduleSave();
+  }, [nextTabId, onChange, scheduleSave]);
 
   const closeTab = useCallback((tabId: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -189,13 +298,8 @@ export const TabbedSQLEditor: React.FC<TabbedSQLEditorProps> = ({
       setActiveTab(nextActiveTab.id);
       onChange(nextActiveTab.content);
     }
-    // Persist structural change
-    const nextActiveId = activeTab === tabId
-      ? (newTabs[Math.min(tabIndex, newTabs.length - 1)]?.id || newTabs[0]?.id || '1')
-      : activeTab;
-    const nextState: EditorState = { tabs: newTabs, activeTabId: nextActiveId, nextTabId };
-    if (isHydratedRef.current) persistState(nextState);
-  }, [tabs, activeTab, onChange, persistState, nextTabId]);
+    scheduleSave();
+  }, [tabs, activeTab, onChange, scheduleSave]);
 
 
   // Resize functionality

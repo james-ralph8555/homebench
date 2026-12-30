@@ -6,7 +6,6 @@ import { sql } from '@codemirror/lang-sql';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView } from '@codemirror/view';
 import { hbPlaceholderSkin } from '@/editor/brandTheme';
-import { debounce } from '@/lib/performanceUtils';
 import { useDuckDB } from '@/contexts/DuckDBContext';
 import { executeQuery } from '@/lib/multiTabQuery';
 
@@ -30,12 +29,6 @@ export const SQLEditor: React.FC<SQLEditorProps> = ({
   const [cmSchema, setCmSchema] = useState<Record<string, string[]>>({});
   const [schemaCache, setSchemaCache] = useState<Map<string, { data: Record<string, string[]>, timestamp: number }>>(new Map());
   const [isMobile, setIsMobile] = useState(false);
-  // Debounce onChange to reduce re-renders during typing
-  const debouncedOnChange = useMemo(
-    () => debounce(onChange, 150),
-    [onChange]
-  );
-
 
   // Load DuckDB schema for autocomplete
   const loadDuckDBSchema = useCallback(async () => {
@@ -134,14 +127,6 @@ export const SQLEditor: React.FC<SQLEditorProps> = ({
     hbPlaceholderSkin,
   ], [cmSchema]);
 
-  // Handle change with immediate update for UI responsiveness
-  const handleChange = useCallback((val: string) => {
-    // Immediate update for UI
-    onChange(val);
-    // Debounced callback for expensive operations
-    debouncedOnChange(val);
-  }, [onChange, debouncedOnChange]);
-
   // Multiline ASCII + mission statement placeholder shown when editor empty
   const HB_ASCII = String.raw`Upload some data to get started!
 
@@ -198,7 +183,7 @@ SQL Workbench.
         minHeight={'18em'}
         theme={oneDark}
         extensions={extensions}
-        onChange={handleChange}
+        onChange={onChange}
         placeholder={(useMobilePlaceholder ?? isMobile) ? HB_ASCII_MOBILE : HB_ASCII}
         basicSetup={{
           lineNumbers: true,
