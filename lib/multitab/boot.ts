@@ -218,7 +218,10 @@ function handleControlMessage(event: MessageEvent<ControlMessage>): void {
       break;
 
     case 'leader_changed':
-      if (!isLeader) failInflightClientQueries();
+      if (isLeader) break;
+      failInflightClientQueries();
+      // A request sent while the new leader was still taking over went unanswered
+      if (leaderPortFactory) channel?.postMessage({ type: 'connect' } satisfies ControlMessage);
       break;
 
     case 'handoff_request':
