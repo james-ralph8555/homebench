@@ -7,6 +7,7 @@ import { dataFormat, readFunction, selectWithTypes } from './dataFormats';
 import { DuckDBManager } from './duckdbManager';
 import { executeDurableWrite, executeReadQuery } from './durableOperations';
 import { logger } from './logger';
+import { checkFileUpload } from './memoryBudgetManager';
 import type { TypeOverride } from './schemaDetection';
 import { quoteIdent, quoteLiteral } from './sqlText';
 import { toErrorMessage } from './utils';
@@ -36,8 +37,6 @@ interface ExistingTable {
  * table anew.
  */
 export const importComment = (source: string) => `Imported from ${source}`;
-
-const MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024; // WebAssembly address space
 
 /** `sales data (1).csv.gz` → `sales_data_1` */
 export function tableNameFor(fileName: string): string {
@@ -98,8 +97,8 @@ async function createImportedTable(preferredName: string, source: string, query:
 export function findFileProblem(file: File): string | null {
   if (!dataFormat(file.name)) return 'This file type is not supported. Use CSV, TSV, Parquet, JSON, Excel (.xlsx) or DuckDB files.';
   if (file.size === 0) return 'The file is empty.';
-  if (file.size > MAX_FILE_BYTES) return 'The file is larger than 4 GB, the most a browser tab can address.';
-  return null;
+  const memoryCheck = checkFileUpload(file.size, dataFormat(file.name)!);
+  return memoryCheck.allowed ? null : memoryCheck.message;
 }
 
 /**

@@ -2,6 +2,10 @@
 
 Core browser engine, persistence, and utilities for HomeBench. These modules integrate DuckDB‑WASM, OPFS persistence, and IndexedDB metadata. For multi‑tab coordination, transport, and query streaming, see `lib/multitab/README.md`.
 
+## Canonical Tracker
+
+Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the matching feature row (`Hxx`/`Lxx`) and commit SHA whenever implementation work lands.
+
 ## Module Map
 
 - `duckdbManager.ts`: Boots multi‑tab, initializes DuckDB‑WASM (worker + bundle selection), opens OPFS DB, exposes unified query/streaming APIs, lifecycle helpers, and status.
@@ -153,7 +157,7 @@ sequenceDiagram
 
 ## Multi‑Tab
 
-See `lib/multitab/README.md` for roles (leader/client), transport, streaming, and failover behavior.
+See `lib/multitab/README.md` for roles (leader/client), transport, streaming, and failover behavior. Note: transport hardening and protocol rework are tracked in `docs/IMPLEMENTATION_PLAN.md` (`H03`).
 
 ## Implementation Status
 

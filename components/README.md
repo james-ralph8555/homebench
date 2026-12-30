@@ -2,6 +2,10 @@
 
 This folder contains the UI for the in-browser SQL workbench. Components are React (TypeScript) and organized by responsibility. Complex views compose smaller UI primitives under `components/ui`.
 
+## Canonical Tracker
+
+UI modernization and compatibility tasks are tracked in `docs/IMPLEMENTATION_PLAN.md`. Use that file for feature status and commit SHA updates.
+
 ## Component Map
 
 ```mermaid

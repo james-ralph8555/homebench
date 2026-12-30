@@ -2,6 +2,7 @@
 
 import React, { useMemo, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror';
+import { acceptCompletion } from '@codemirror/autocomplete';
 import { linter, setDiagnostics } from '@codemirror/lint';
 import { Prec } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -12,6 +13,13 @@ import type { SchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { formatIdent, statementAt } from '@/lib/sqlText';
 import { toast } from '@/lib/toast';
 import { toErrorMessage } from '@/lib/utils';
+
+/** Insert a tab at the cursor. A selection is left to the default binding, which indents its lines. */
+function insertTab({ state, dispatch }: EditorView): boolean {
+  if (!state.selection.main.empty) return false;
+  dispatch(state.update(state.replaceSelection('\t'), { scrollIntoView: true, userEvent: 'input' }));
+  return true;
+}
 
 /** `all` runs the selection, or everything when nothing is selected. */
 export type RunTarget = 'all' | 'statement';
@@ -153,6 +161,7 @@ export const SQLEditor = React.forwardRef<SQLEditorHandle, SQLEditorProps>(({
         { key: 'Mod-Shift-Enter', run: command(() => callbacks.current.onRun('statement')), preventDefault: true },
         { key: 'Mod-s', run: command(() => callbacks.current.onSave()), preventDefault: true },
         { key: 'Shift-Alt-f', run: command(() => void handle.format()), preventDefault: true },
+        { key: 'Tab', run: (view) => acceptCompletion(view) || insertTab(view) },
       ])),
       // Holds the error underline; part of the base setup so it survives reconfiguration
       linter(null),

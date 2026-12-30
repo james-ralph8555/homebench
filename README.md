@@ -15,7 +15,7 @@
 
 > Pre‑alpha notice: Expect breaking changes, instability, and potential data loss. OPFS persistence may fail on some browsers; do not rely on this version for critical data.
 
-## [Try It Online](https://homebench.casa)
+## [Try It Online](https://homebench.james-ralph.com)
 
 ## Usage
 
@@ -88,6 +88,14 @@ A script can contain several statements. They run in order on one connection, so
 - Dashboard builder and advanced charting
 - Success metrics for core flows (import → query → export)
 
+## Canonical Implementation Tracker
+
+All modernization and compatibility work is tracked in:
+
+- `docs/IMPLEMENTATION_PLAN.md`
+
+This file is the execution source of truth, including per-feature status, branch naming, and commit SHA tracking.
+
 ## Quick Start
 
 ### Prerequisites
@@ -116,6 +124,26 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 npm run build
 npm start
 ```
+
+### CloudFront + S3 Deployment (CDK)
+
+HomeBench now includes an AWS CDK app at `infra/` for static hosting on S3 + CloudFront.
+
+```bash
+# 1) Build static assets (writes to out/)
+npm run build
+
+# 2) Deploy site stack
+cd infra
+npm install
+npm run deploy:site
+```
+
+Notes:
+- The domain (`homebench.james-ralph.com`) and the shared `*.james-ralph.com` ACM certificate ARN live in `infra/cdk.json` context. The certificate is owned by the portfolio repo's `NextjsPortfoliositeCertificateStack`.
+- The stack refuses to synthesize without `domainName` and `certificateArn`, so a deploy cannot silently strip the custom domain.
+- Override artifact path with `-c distPath=/absolute/path/to/out` if needed.
+- `/duckdb/*/*.wasm` and `/duckdb/*/*.js` are deployed with immutable caching (`max-age=31536000`) and `Vary: Accept-Encoding` to preserve the old Amplify header behavior.
 
 ## Technical Documentation
 
@@ -167,17 +195,17 @@ npm start
 
 ### Browser Limitations & Compatibility
 - 4GB WebAssembly memory limit
-- Single-threaded execution (experimental threading available)
+- Single-threaded execution wherever the browser can save the database (threads cannot share its file)
 - CORS required for remote data access
 - No TCP/socket connections (PostgreSQL scanner unavailable)
-- JSON files >16MB may exceed DuckDB's `maximum_object_size` limit
+- JSON object-size limits apply (`maximum_object_size`); very large JSON objects may fail to load
 
 For detailed technical specifications, see the individual component and library documentation.
 
 ## Troubleshooting
 
 - Your saved data could not be opened: The browser did not let this tab open the saved database, so the tab works with an empty, temporary one. Nothing is lost. Close other HomeBench tabs and reload the page.
-- Database write capability corrupted: If you see an error like “Database write capability corrupted…”, first refresh the page and retry. If it persists, open Settings → Data Management and use “Wipe OPFS Data”, then reload the app and re‑import your files. This clears the local database files stored in your browser.
+- Database write capability corrupted: Refresh the page and retry. If it persists, download the saved session under Settings, then use “Wipe OPFS Data” as a last resort and re-import your files.
 
 ## Development
 
@@ -201,6 +229,7 @@ homebench/
 - **Component Documentation**: Individual README files in `app/`, `components/`, and `lib/` directories  
 - **Implementation Status**: Detailed architecture and non-functional behavior specifications
 - **Testing Strategy**: Vitest configuration with jsdom environment and browser API polyfills
+- **Modernization Tracker**: `docs/IMPLEMENTATION_PLAN.md` (feature-by-feature progress + commit status)
 
 ## Available Scripts
 

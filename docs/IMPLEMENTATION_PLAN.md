@@ -1,0 +1,213 @@
+# HomeBench Modernization Implementation Plan
+
+## Program Metadata
+
+| Field | Value |
+| --- | --- |
+| Program | HomeBench modernization |
+| Mode | Chromium-first, client-only, multi-tab retained |
+| Status | Active |
+| Last Updated | 2026-02-16 (status audit: reopened H02/H03/H04/H05/H07; H14 implemented pending manual confirmation) |
+| Owner | Implementation agent |
+| Canonical Tracking | This file is the source of truth for rollout status and commit mapping |
+
+## Status Legend
+
+- `planned`: scoped and ready for implementation.
+- `in_progress`: currently being implemented.
+- `blocked`: cannot proceed due to dependency or external constraint.
+- `merged`: implemented, validated, and merged.
+
+## Branch Policy
+
+All work is done directly on `main`. Do not create feature branches.
+
+## Commit Tracking Protocol
+
+1. Implement exactly one feature row per commit unless the row explicitly allows split commits.
+2. Commit message convention: `type(<feature-id>): <summary>`.
+4. Run the row-specific CLI validation command(s) from the `Validation` column.
+5. Stop and ask the user how they want browser verification run in Charm Crush editor.
+6. Provide browser test steps for that feature (route, setup, actions, expected result).
+7. Wait for user confirmation on browser verification outcome.
+8. After user confirmation, commit and update that row's `Status` and `Commit SHA` (short SHA, e.g., `a1b2c3d`).
+9. If a feature is partially complete, keep `Status` as `in_progress` and record interim SHAs in `Notes`.
+10. If blocked, set `Status` to `blocked` with an actionable blocker statement in `Notes`.
+
+## Charm Crush Browser Verification Gate
+
+Use this mandatory handoff prompt for every feature before marking it `merged`:
+
+`Feature <ID> is ready for browser verification in Crush. Choose: (1) you run steps and report, (2) I run and report, (3) adjust steps first.`
+
+Do not skip this gate for implementation features. Existing rows marked `merged` before this policy can remain as-is.
+
+## High-Priority Feature Tracker
+
+| Feature ID | Workstream | Priority | Status | Planned Commit Message | Commit SHA | Depends On | Validation | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| H00 | **CRITICAL BUG**: Recovery state machine falsely claims success when running in degraded in-memory mode | Critical | merged | `fix(H00): recovery state machine must distinguish in-memory fallback from true OPFS recovery` | 59fa26b | None | `npm run typecheck && npm run lint && npm test` | Fixed false-success bug. Blocks attemptRecovery() in fallback mode. |
+| H01 | Runtime capability contract and compatibility modes (`full`/`degraded`/`unsupported`) | High | merged | `feat(H01): add runtime capability detection and compatibility mode contract` | b532735 | None | `npm run typecheck && npm run lint` | Surface capability mode in context and settings UI. |
+| H02 | DuckDB runtime config single source of truth (version + asset paths + preload alignment) | High | in_progress | `feat(H02): unify duckdb runtime config and asset path wiring` | 98592c7 | H01 | `npm run typecheck && npm run lint && npm run build` | Reopened: DuckDB asset version drift after lockfile update (`@duckdb/duckdb-wasm` resolved to 1.32.0 while runtime config remains 1.29.1-dev269.0). Pinned `@duckdb/duckdb-wasm` to exactly 1.29.1-dev269.0 so that the copied assets match the runtime config. Pending user confirmation. |
+| H03 | Multi-tab transport re-architecture (typed protocol, real client routing, resilient failover) | High | in_progress | `feat(H03): typed multi-tab protocol with discriminated unions` | a059344 | H01, H02 | `npm run typecheck && npm run lint && npm test` | Reopened: typed protocol definitions exist, but runtime messaging never used them. Replaced by the discriminated unions in `lib/multitab/types.ts`, which every message is checked against; `protocol.ts` is removed. Leadership is a Web Lock with explicit handover. Pending user confirmation. |
+| H04 | Non-destructive durability and corruption recovery state machine | High | in_progress | `feat(H04): implement staged non-destructive recovery workflow` | 5d674ee | H00, H03 | `npm run typecheck && npm run lint && npm test` | Reopened: `attempt_opfs_recovery` currently deletes `homebench.db` in addition to WAL files, violating non-destructive recovery expectations and current UI wording. Fixed: recovery reopens the database and drops only a write-ahead log that cannot be applied. The root cause, DuckDB-WASM never clearing that log, is fixed in `lib/duckdb.worker.ts`. Pending user confirmation. |
+| H05 | Memory budget manager and large-data guardrails for 4GB WASM constraints | High | in_progress | `feat(H05): add memory budget manager and large dataset guardrails` | 2db8eba | H01, H02 | `npm run typecheck && npm run lint && npm test` | Reopened: warning zone threshold is unreachable (`WARNING` equals `CRITICAL`) and `requiresConfirmation` results are not enforced in upload UX. |
+| H06 | Experimental threading support behind strict capability gates | High | merged | `feat(H06): gate experimental threading behind verified prerequisites` | 8eb396f | H01, H02 | `npm run typecheck && npm run lint` | Require COOP/COEP and clean fallback when unavailable. Browser verified: EH bundle selected in local dev (no headers), COI threading enabled in production with headers. Since restricted to browsers without OPFS: threads cannot share the file handles of the saved database, so it could not be opened again after a reload. |
+| H07 | Remote data/CORS preflight UX and actionable error mapping | High | in_progress | `feat(H07): add remote source preflight checks and cors-focused error guidance` | 5f3add7 | H01 | `npm run typecheck && npm run lint && npm test` | Reopened: preflight currently treats failed/non-OK `HEAD` as hard failure with no GET fallback, causing false negatives on servers that allow GET but not HEAD. Replaced by a direct GET in `lib/dataImport.ts` that explains CORS failures. Pending user confirmation. |
+| H08 | Unified JSON ingest/object-size policy and preflight checks | High | planned | `feat(H08): centralize json ingest limits and preflight validation` | pending | H05, H07 | `npm run typecheck && npm run lint && npm test` | Replace scattered `maximum_object_size` logic with shared policy helpers. |
+| H09 | SQL identifier/literal safety hardening in generated SQL paths | High | planned | `feat(H09): harden sql composition with safe identifier and literal handling` | pending | H08 | `npm run typecheck && npm run lint && npm test` | Prioritize upload/schema-generation paths and metadata queries. |
+| H10 | Test harness repair and modernization (Vitest alias + stale test updates) | High | merged | `fix(H10): repair vitest alias resolution and update stale tests` | 46cb248 | H03, H04 | `npm test` | Fixed `@/` path alias in vitest.config.ts, updated stale test mocks and assertions. |
+| H11 | CI pipeline enforcement for `typecheck`, `lint`, `test`, and `build` | High | planned | `ci(H11): add ci workflow for typecheck lint test and build gates` | pending | H10 | CI run green on PR | Include failure visibility and artifact retention as needed. |
+| H12 | Build reproducibility in restricted networks (font strategy and deterministic build behavior) | High | planned | `build(H12): make production builds deterministic without external font fetch dependency` | pending | H02 | `npm run build` in restricted network + normal network | Current build can fail when `fonts.googleapis.com` is unreachable. |
+| H13 | Agent testing dataset and query samples for automated browser verification via MCP | High | merged | `feat(H13): add sample datasets and queries for agent-driven browser testing` | ed11415 | None | `npm run typecheck && npm run lint` | Sample CSV/JSON files and reference queries committed for agent-driven browser testing via Chrome DevTools MCP. |
+| H14 | **BUG**: SQL editor Tab key inserts tab at line start instead of at cursor position or triggering autocomplete | High | in_progress | `fix(H14): correct tab key behavior in SQL editor to insert at cursor or trigger autocomplete` | b2a02a6 | None | `npm run typecheck && npm run lint` | Implemented and browser-smoke verified (autocomplete + cursor insertion). Pending user manual confirmation before marking `merged`. |
+
+## Lower-Priority Improvement Tracker
+
+| Feature ID | Workstream | Priority | Status | Planned Commit Message | Commit SHA | Depends On | Validation | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| L01 | AG Grid CSS/theme consolidation and number formatting cleanup | Low | planned | `chore(L01): remove duplicate ag-grid theme imports and normalize number formatting` | pending | H10 | `npm run typecheck && npm run lint` | Keep one primary theme path and align dark/light strategy. |
+| L02 | Logging consistency and console cleanup | Low | planned | `chore(L02): standardize logger usage and remove ad-hoc console calls` | pending | H10 | `npm run lint` | Keep user-facing error behavior unchanged. |
+| L03 | `any`-to-typed migration in runtime-critical paths | Low | planned | `refactor(L03): reduce any usage in multitab recovery and visualization pathways` | pending | H03, H04 | `npm run typecheck && npm run lint` | Focus on interfaces and protocol payload typing first. |
+| L04 | Dead code and stale documentation claim cleanup | Low | planned | `chore(L04): remove stale claims and clean dead or duplicate documentation paths` | pending | H10 | `npm run lint` | Resolve docs-vs-runtime mismatches explicitly. |
+| L05 | Diagnostics UX polish (export snapshot + guided steps) | Low | planned | `feat(L05): improve diagnostics export and guided troubleshooting flow` | pending | H04 | `npm run typecheck && npm run lint && npm test` | Keep privacy-first local-only diagnostics output. |
+| L06 | Query hints pipeline reconciliation (fully wire up or remove) | Low | planned | `refactor(L06): reconcile query hints pipeline with runtime behavior` | pending | H10 | `npm run typecheck && npm run lint && npm test` | Avoid claiming optimizations that are not active in UI. |
+| L07 | Accessibility/interaction polish in settings, export, and error flows | Low | planned | `feat(L07): improve accessibility and interaction polish for settings and export flows` | pending | H01 | `npm run lint` + manual keyboard checks | Focus on keyboard flow, aria labeling, and error affordances. |
+
+## Browser Test Matrix (Per Feature)
+
+Each row below is the minimum browser verification script to provide to the user in Crush.
+
+### High Priority
+
+| Feature ID | Browser Test Script |
+| --- | --- |
+| H00 | Route: `/` -> Query Editor. Actions: (1) Create table with large INSERT to ensure WAL file exists, (2) Forcibly kill browser/tab during query execution, (3) Reopen app. Expected: Recovery UI shows accurate state (degraded/in-memory mode), does NOT claim "recovery successful" when OPFS is inaccessible, offers actual OPFS recovery options (delete corrupt WAL, reconnect) or backup export. |
+| H01 | Route: `/` -> Settings. Actions: inspect runtime capability mode and unavailable-feature messaging. Expected: mode shows `full`/`degraded`/`unsupported` with clear reason text. |
+| H02 | Route: `/` (hard reload). Actions: open DevTools Network and inspect DuckDB worker/WASM asset paths and versions. Expected: all runtime assets resolve from one versioned base path with no mismatched literals. |
+| H03 | Route: `/` in two tabs. Actions: run read query in both tabs, run write in leader tab, observe client behavior during leader refresh. Expected: typed protocol routing works, client reconnects, no silent hangs. |
+| H04 | Route: `/` + Settings -> Storage. Actions: simulate interrupted write/upload, then trigger recovery path. Expected: staged recovery guidance appears, no automatic OPFS wipe, user explicitly chooses destructive reset if needed. |
+| H05 | Route: `/` -> Upload + query results. Actions: import large dataset and monitor memory panel/guardrails. Expected: clear warning/block behavior before crash-risk size; JS heap and DuckDB/WASM limits are clearly distinguished. |
+| H06 | Route: `/` -> Settings/diagnostics. Actions: run in context without COOP/COEP or SAB, then with prerequisites enabled. Expected: threading stays gated when prerequisites missing and cleanly enables only when requirements pass. |
+| H07 | Route: `/` -> remote data flow. Actions: test remote source with valid CORS and failing CORS. Expected: preflight guidance explains CORS requirements and gives actionable remediation text. |
+| H08 | Route: `/` -> upload JSON/JSONL. Actions: test object sizes below/above policy thresholds. Expected: unified preflight handling, consistent `maximum_object_size` behavior, and user-facing explanation before failure. |
+| H09 | Route: `/` -> upload/schema/query builder flows. Actions: use table/column/file names with quotes/special chars and run generated SQL paths. Expected: identifiers/literals are safely quoted/escaped and queries remain valid. |
+| H10 | Route: `/` basic smoke test after test harness fixes. Actions: run core UI flows (upload, query, export) and verify no regressions while `npm test` passes. Expected: browser behavior unchanged except intended fixes. |
+| H11 | Route: GitHub/CI UI for target PR. Actions: verify required checks (`typecheck`, `lint`, `test`, `build`) execute and gate merge. Expected: failing checks block merge, successful checks allow merge. |
+| H12 | Route: `/` production build output in normal and restricted-network scenarios. Actions: load app with network restrictions impacting external font hosts. Expected: build and runtime remain deterministic without external font fetch dependency. |
+| H13 | Route: `/` -> Upload sample file from `test/samples/`. Actions: agent loads sample CSV/JSON via file upload, runs reference query, verifies results. Expected: sample data loads correctly, query returns expected rows, results display in grid. |
+| H14 | Route: `/` -> Query Editor. Actions: (1) Type `SEL` then press Tab (expect autocomplete), (2) Position cursor mid-line and press Tab (expect indent at cursor), (3) Press Tab on empty line (expect indent). Expected: Tab inserts indent at cursor position or triggers autocomplete, NOT at line start. |
+
+### Lower Priority
+
+| Feature ID | Browser Test Script |
+| --- | --- |
+| L01 | Route: `/` -> Query results grid. Actions: inspect AG Grid theming in light/dark and numeric formatting. Expected: single consistent theme path and normalized number display. |
+| L02 | Route: `/` full usage flow. Actions: run common tasks and inspect console logging output. Expected: logger is consistent, no noisy ad-hoc console spam, user-visible behavior unchanged. |
+| L03 | Route: `/` multi-tab + visualization paths. Actions: exercise reconnect/recovery and chart flows that previously used `any`-heavy payloads. Expected: behavior stable with no runtime type-shape regressions. |
+| L04 | Route: `/` + docs review. Actions: follow documented behavior and verify app matches docs in UI/runtime. Expected: stale claims removed and docs align with actual behavior. |
+| L05 | Route: `/` -> diagnostics/troubleshooting UI. Actions: trigger diagnostics export and follow guided recovery steps. Expected: clear local-only diagnostic output and actionable guided flow. |
+| L06 | Route: `/` -> SQL editor/query hints. Actions: run complex and simple queries and inspect hint pipeline output. Expected: hints shown only when truly active/accurate, no misleading optimization claims. |
+| L07 | Route: `/` -> Settings/export/error dialogs. Actions: keyboard-only navigation (Tab/Shift+Tab/Enter/Escape) and screen-reader label checks. Expected: focus order, labels, and error affordances meet accessibility expectations. |
+
+## H00: Critical Bug Detail - Recovery State Machine False Success
+
+### Summary
+
+The recovery state machine (implemented as part of H04) falsely claims "Recovery Successful" when the database has actually fallen back to in-memory mode with no access to OPFS data. This misleads users into believing their data is safe when it has been lost.
+
+### Reproduction Steps
+
+1. Start with a working database containing tables (e.g., `employees` table)
+2. Execute a large INSERT/CREATE TABLE that writes to WAL:
+   ```sql
+   CREATE TABLE wal_break_test AS
+   SELECT range as id, random() as val
+   FROM range(5000000);
+   ```
+3. **During execution**, forcibly close the browser tab (simulating crash/interruption)
+4. Reopen the app at `http://localhost:3000`
+
+### Observed Behavior (BROKEN)
+
+| Step | What happens | Why it's wrong |
+|------|--------------|----------------|
+| 1 | WAL conflict detected on startup | Correct - WAL replay fails |
+| 2 | Recovery state machine triggered | Correct |
+| 3 | App falls back to in-memory database | Correct (app stays functional) |
+| 4 | User sees "Database Issue Detected" banner | Correct |
+| 5 | User clicks "Run Diagnostics" | Correct |
+| 6 | Diagnostics check **in-memory** DB | **WRONG** - should check OPFS |
+| 7 | In-memory DB works → shows "Recovery Successful" | **WRONG** - OPFS still broken |
+| 8 | Diagnostics shows "Tables: 0" | Misleading - checked wrong DB |
+| 9 | User dismisses, continues working | **DATA LOSS** - original tables gone |
+| 10 | Status bar shows "OPFS: Error: No write access" | Contradicts "recovery successful" |
+
+### Root Cause
+
+The recovery flow in `duckdbManager.ts:228-282` catches WAL errors and falls back to in-memory mode, but the recovery state machine's `runDiagnostics()` method checks the **currently active** database (in-memory) instead of attempting to diagnose the **OPFS database** that failed.
+
+```typescript
+// recoveryStateMachine.ts:251-259 - WRONG
+const manager = DuckDBManager.getInstance();
+// This checks the in-memory fallback DB, not the broken OPFS DB!
+await manager.executeQuery('SELECT 1', [], 'ro');
+```
+
+### Expected Behavior
+
+| State | What should happen |
+|-------|-------------------|
+| WAL conflict detected | Show "Database Issue Detected" with error details |
+| In-memory fallback active | Clearly indicate "Running in degraded mode - data not persisted" |
+| Diagnostics | Attempt to open OPFS separately, report its status |
+| If OPFS recoverable | Offer: (1) Delete corrupt WAL and retry, (2) Export backup from WAL-corrupted state, (3) Full reset |
+| If OPFS unrecoverable | Offer: (1) Export any salvageable data, (2) Full reset with confirmation |
+| Never | Claim "recovery successful" when OPFS is inaccessible |
+
+### Files Requiring Changes
+
+| File | Changes needed |
+|------|----------------|
+| `lib/recoveryStateMachine.ts` | Track `isInMemoryFallback` state; run diagnostics against OPFS directly; fix state transitions |
+| `lib/duckdbManager.ts` | Report fallback status to state machine; expose method to attempt OPFS recovery |
+| `components/RecoveryStatus.tsx` | Show accurate state for fallback mode; display "degraded" indicator |
+| `contexts/DuckDBContext.tsx` | Expose `isInMemoryFallback` flag |
+
+### Acceptance Criteria
+
+- [ ] When app falls back to in-memory mode, UI clearly shows "Degraded Mode" with explanation
+- [ ] "Run Diagnostics" checks OPFS status separately from in-memory DB status
+- [ ] "Recovery Successful" only shown when OPFS is actually working with write access
+- [ ] User can attempt OPFS-specific recovery (delete WAL, reconnect) from the recovery UI
+- [ ] "Export Backup" attempts to export from OPFS if possible, with clear error if not
+- [ ] Screenshots: `docs/h04-browser-verification-3-recovery-state.png` shows the bug in action
+
+## Execution Order
+
+1. **H00 (CRITICAL)** -> Fix false-success bug before any other work.
+2. H01 -> H02 -> H03 -> H04 -> H05 -> H10 -> H11.
+2. H06 can proceed after H01 and H02.
+3. H07 and H08 can begin after H01; H08 should follow H05 for memory policy alignment.
+4. H09 should follow H08.
+5. H12 should follow H02 and finalize after build-path changes settle.
+6. Lower-priority features (`L01`-`L07`) can be batched after H10 unless explicitly needed earlier.
+
+## Definition of Done (Per Feature)
+
+A feature row can only move to `merged` when all are true:
+
+1. Code/docs for that row are implemented.
+2. Validation command(s) in `Validation` pass (or justified exception is documented in `Notes`).
+3. Browser verification steps were provided and user-confirmed in Charm Crush workflow.
+4. Commit SHA is recorded in the row.
+5. Dependent docs are updated if behavior or expectations changed.
+
+## Standard Validation Commands
+
+- `npm run typecheck`
+- `npm run lint`
+- `npm test`
+- `npm run build`
+
+Run the subset required by each feature row, then update its status + SHA.

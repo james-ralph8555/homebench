@@ -15,6 +15,8 @@
 
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { logger } from '@/lib/logger';
+import { selectBundleByCapability } from '@/lib/duckdbConfig';
+import { hasThreadingCapabilities } from '@/lib/capabilities';
 import {
   boot,
   cleanup as cleanupMultiTab,
@@ -57,6 +59,8 @@ export interface DatabaseState {
   db: duckdb.AsyncDuckDB | null;
   /** Whether OPFS persistence is being used (vs in-memory) */
   isOpfsSupported: boolean;
+  /** Whether the database fell back to in-memory mode due to OPFS failure */
+  isInMemoryFallback: boolean;
 }
 
 /**
@@ -107,34 +111,34 @@ export function isOpfsSupported(): boolean {
 
 /**
  * Gets the appropriate DuckDB WASM bundle for browser usage with streaming support.
- * 
- * Uses public URLs to DuckDB assets and implements streaming compilation
- * for better performance on large WASM files.
- * 
+ *
+ * Uses capability-gated bundle selection:
+ * - COI bundle with threading if SharedArrayBuffer is available and there is no OPFS to save to
+ * - EH bundle (SIMD, no threading) as fallback
+ * - MVP bundle as final fallback
+ *
  * @param {DatabaseOptions} options - Configuration options (currently unused)
  * @returns {Promise<duckdb.DuckDBBundle>} Bundle configuration for DuckDB
  */
 async function getDuckDbBundle(options: DatabaseOptions = {}): Promise<duckdb.DuckDBBundle> {
-  const DUCKDB_VERSION = '1.29.1-dev269.0';
-  // Absolute, because the worker resolves these relative to its own address
-  const BASE_URL = `${window.location.origin}/duckdb/${DUCKDB_VERSION}`;
+  // The threaded engine cannot use the saved database: browsers do not let threads share its file handle
+  const canThread = hasThreadingCapabilities() && !isOpfsSupported();
 
-  // Define bundles using public URLs - no webpack bundling needed
-  const MANUAL_BUNDLES: duckdb.DuckDBBundles = {
-    mvp: {
-      mainModule: `${BASE_URL}/duckdb-mvp.wasm`,
-      mainWorker: `${BASE_URL}/duckdb-browser-mvp.worker.js`,
-    },
-    eh: {
-      mainModule: `${BASE_URL}/duckdb-eh.wasm`,
-      mainWorker: `${BASE_URL}/duckdb-browser-eh.worker.js`,
-    },
+  // Use capability-gated bundle selection
+  const selection = selectBundleByCapability(canThread);
+  logger.info(`DuckDB bundle selected: ${selection.bundleType}`, {
+    threadingEnabled: selection.threadingEnabled,
+    reason: selection.reason,
+  });
+
+  // Absolute, because the worker resolves these relative to its own address
+  const toAbsolute = (path: string) => new URL(path, window.location.origin).href;
+  const { mainModule, mainWorker, pthreadWorker } = selection.bundle;
+  return {
+    mainModule: toAbsolute(mainModule),
+    mainWorker: toAbsolute(mainWorker),
+    pthreadWorker: pthreadWorker && toAbsolute(pthreadWorker),
   };
-  
-  // Select a bundle based on browser checks
-  const bundle = await duckdb.selectBundle(MANUAL_BUNDLES);
-  logger.debug('Selected DuckDB bundle:', bundle);
-  return bundle;
 }
 
 /**
@@ -244,6 +248,7 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
     
     // Step 5: Attempt to open database with OPFS or fallback
     let actuallyUsingOpfs = opfsSupported;
+    let isInMemoryFallback = false;
     const dbPath = options.databasePath || 'opfs://homebench.db';
     
     try {
@@ -290,6 +295,7 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
     } catch (error) {
       logger.warn('Failed to open OPFS database, falling back to in-memory:', error);
       actuallyUsingOpfs = false;
+      isInMemoryFallback = true;
       
       // Make sure we have a clean database instance for in-memory fallback
       try {
@@ -303,18 +309,25 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
         path: ':memory:',
         accessMode: duckdb.DuckDBAccessMode.READ_WRITE,
       });
-      toast({
-        variant: 'error',
-        title: 'Your saved data could not be opened',
-        description: 'This tab works with an empty, temporary database. Reload the page to try again.'
-      });
+      
+      // Trigger recovery state machine for fallback scenario
+      try {
+        const { getRecoveryMachine, classifyError } = await import('./recoveryStateMachine');
+        const recoveryMachine = getRecoveryMachine();
+        const errorType = classifyError(error);
+        recoveryMachine.detectIssue(errorType, error instanceof Error ? error : new Error(String(error)));
+        recoveryMachine.setInMemoryFallback(true);
+      } catch (recoveryImportError) {
+        logger.warn('Failed to trigger recovery state machine for fallback:', recoveryImportError);
+      }
     }
     
     logger.info('Database initialized successfully');
     
     return {
       db,
-      isOpfsSupported: actuallyUsingOpfs
+      isOpfsSupported: actuallyUsingOpfs,
+      isInMemoryFallback
     };
     
   } catch (error) {
@@ -372,7 +385,7 @@ export async function closeDatabase(dbState: DatabaseState): Promise<void> {
 // =============================================================================
 
 /** Client tabs have no direct handle; they share the leader's OPFS database. */
-const CLIENT_DATABASE_STATE: DatabaseState = { db: null, isOpfsSupported: true };
+const CLIENT_DATABASE_STATE: DatabaseState = { db: null, isOpfsSupported: true, isInMemoryFallback: false };
 
 /**
  * Multi-tab aware database manager with leader-client coordination

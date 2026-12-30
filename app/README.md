@@ -9,6 +9,13 @@ HomeBench is a client-only Next.js application (App Router) that runs DuckDB ent
 - Persistence: OPFS stores the DuckDB database; IndexedDB stores saved queries and table metadata
 - Deployment: Static export + CDN; no server required
 
+## Canonical Tracker
+
+Implementation progress is tracked in `docs/IMPLEMENTATION_PLAN.md`.
+
+- Compatibility and runtime hardening: `H01`-`H12`
+- Lower-priority cleanup and polish: `L01`-`L07`
+
 ## System Diagram
 
 ```mermaid
@@ -45,7 +52,7 @@ flowchart LR
 - Firefox 111+
 - Safari 15.2+
 
-Requires WebAssembly and modern JavaScript features. If OPFS is unavailable, the app runs in memory (no persistence), and client tabs will degrade capabilities accordingly.
+Requires WebAssembly and modern JavaScript features. The modernization roadmap targets Chromium-first behavior with explicit compatibility modes (`full`, `degraded`, `unsupported`) so unsupported capabilities fail predictably with actionable guidance.
 
 ## Limitations
 
@@ -53,7 +60,7 @@ Requires WebAssembly and modern JavaScript features. If OPFS is unavailable, the
 - JSON size: DuckDB’s default `maximum_object_size` is 16MB; ingestion raises this to 100MB for `read_json_auto`, but very large objects can still fail.
 - Remote data: Requires appropriate CORS headers.
 - DB connections: Direct server DB connections are not supported in-browser.
-- Threading: Single‑threaded by default; multi‑threading is experimental.
+- Threading: Single‑threaded wherever OPFS is available, because threads cannot share its file handles.
 - Client tabs: Exporting query results and downloading the database require the leader tab (direct DB handle).
 
 ## WebAssembly + Next.js Config
@@ -115,6 +122,7 @@ See `lib/multitab/README.md` for details.
 - UI feedback: `lib/durableOperations.registerWriteCallbacks` drives a global “saving” indicator and commit success timestamps. Recovery messages are logged to the console.
 - Recovery: On startup, `checkDatabaseRecovery()` infers restored sessions and notifies the user (e.g., “Session restored with N tables”).
 - Session utilities: `hooks/usePersistence` exposes `loadSession`, `checkSessionExists`, `deleteSession`, and size formatting.
+- Planned hardening: staged non-destructive recovery with explicit user-confirmed wipe fallback is tracked in `docs/IMPLEMENTATION_PLAN.md` (`H04`).
 
 ## Data Import
 

@@ -67,6 +67,11 @@ const SettingsModal = dynamic(() => import('./SettingsModal').then(mod => ({ def
   loading: () => null
 });
 
+const RecoveryStatus = dynamic(() => import('./RecoveryStatus').then(mod => ({ default: mod.RecoveryStatus })), {
+  ssr: false,
+  loading: () => null
+});
+
 const Visualization = dynamic(() => import('./Visualization').then(mod => ({ default: mod.Visualization })), {
   loading: () => <div className="animate-pulse stable-skeleton-visualization" />
 });
@@ -387,6 +392,10 @@ export const TabbedWorkbench: React.FC = () => {
               </Button>
             </div>
           </header>
+
+          <div className="px-4 pt-4 empty:hidden">
+            <RecoveryStatus />
+          </div>
 
           {dbError && (
             <div role="alert" className="border-b border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">

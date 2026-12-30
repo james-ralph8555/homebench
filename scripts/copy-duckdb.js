@@ -52,8 +52,20 @@ async function copyFileWithCompression(filename) {
 
 async function main() {
   console.log(`Copying DuckDB assets to ${dst} (public dir)`);
-  
-  const files = ['duckdb-browser-eh.worker.js', 'duckdb-eh.wasm'];
+
+  // Copy all bundles: MVP (compatibility), EH (SIMD), COI (threading)
+  const files = [
+    // MVP - basic compatibility
+    'duckdb-browser-mvp.worker.js',
+    'duckdb-mvp.wasm',
+    // EH - SIMD enhanced (preferred for most cases)
+    'duckdb-browser-eh.worker.js',
+    'duckdb-eh.wasm',
+    // COI - threading support (requires COOP/COEP headers)
+    'duckdb-browser-coi.worker.js',
+    'duckdb-browser-coi.pthread.worker.js',
+    'duckdb-coi.wasm',
+  ];
   
   for (const filename of files) {
     await copyFileWithCompression(filename);
