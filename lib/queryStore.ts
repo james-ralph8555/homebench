@@ -1,4 +1,5 @@
 import Dexie, { Table } from 'dexie';
+import type { ChartConfig, ChartSource, ChartWidth } from './chartQuery';
 
 export interface SavedQuery {
   id?: number;
@@ -23,11 +24,21 @@ export interface UserPreference {
   updatedAt: Date;
 }
 
+/** A chart on the dashboard. See `lib/dashboardStore.ts`. */
+export interface SavedChart {
+  id: number;
+  source: ChartSource;
+  config: ChartConfig;
+  width: ChartWidth;
+  /** Charts are shown in ascending order of this */
+  position: number;
+}
 
 class HomeBenchDatabase extends Dexie {
   public savedQueries!: Table<SavedQuery, number>;
   public queryHistory!: Table<QueryHistory, number>;
   public preferences!: Table<UserPreference, number>;
+  public savedCharts!: Table<SavedChart, number, Omit<SavedChart, 'id'>>;
 
   public constructor() {
     super('HomeBenchDB');
@@ -41,7 +52,8 @@ class HomeBenchDatabase extends Dexie {
       queryHistory: '++id, executedAt, sql',
       preferences: '++id, &key, updatedAt',
     });
-    
+
+    this.version(3).stores({ savedCharts: '++id, position' });
   }
 }
 

@@ -12,6 +12,7 @@ Single‑leader multi‑tab coordination for DuckDB‑WASM. The leader tab owns 
 - Control plane: `BroadcastChannel` (`homebench:duckdb`) for heartbeats (`hb`), connection (`connect`/`connect_ack`), query responses, leader changes (`leader_changed`), and Take Control handoff (`handoff_request`/`handoff_ready`).
 - Data plane: Queries are currently sent via `BroadcastChannel` from `boot.ts` (a simulated `MessagePort`). `leader.ts` handles both the simulated broadcast path (`handleBroadcastQuery`) and a real `MessagePort` pathway for future use.
 - Arrow fallback: If Arrow IPC serialization fails on the leader, it automatically falls back to JSON rows for that request.
+- Changed data: Not part of this protocol. The tab that wrote announces it on the channel `homebench:data` (`lib/dataChanges.ts`).
 
 ## Query Streaming
 

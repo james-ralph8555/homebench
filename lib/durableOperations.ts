@@ -1,3 +1,4 @@
+import { announceDataChange } from './dataChanges';
 import { DuckDBManager } from './duckdbManager';
 import { logger } from '@/lib/logger';
 import type { 
@@ -301,10 +302,8 @@ const performDurableWrite = async (
           const duration = performance.now() - startTime;
           logger.info(`${description} completed in ${duration.toFixed(2)}ms`);
           
-          // Notify about successful commit
-          if (commitCallback) {
-            commitCallback(new Date());
-          }
+          commitCallback?.(new Date());
+          announceDataChange();
           
           return { success: true, duration, rowsAffected: affectedRows(result) };
         } catch (error: unknown) {
@@ -362,10 +361,8 @@ const performDurableWrite = async (
         const duration = performance.now() - startTime;
         logger.info(`${description} completed in ${duration.toFixed(2)}ms`);
         
-        // Notify about successful commit
-        if (commitCallback) {
-          commitCallback(new Date());
-        }
+        commitCallback?.(new Date());
+        announceDataChange();
         
         return { success: true, duration, rowsAffected: affectedRows(result) };
       } catch (error: unknown) {
@@ -473,6 +470,7 @@ export const executeScript = async (
           () => commitCallback?.(new Date()),
           (error: unknown) => logger.warn('Checkpoint after script failed:', error)
         );
+        announceDataChange();
       }
     }
   } finally {

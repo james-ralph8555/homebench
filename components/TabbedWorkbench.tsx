@@ -11,7 +11,7 @@ import { useQueryRunner, type QueryRun } from '@/hooks/useQueryRunner';
 import { useSchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { executeDurableWrite } from '@/lib/durableOperations';
 import { logger } from '@/lib/logger';
-import { addQueryToHistory } from '@/lib/queryStore';
+import { addQueryToHistory, type SavedChart } from '@/lib/queryStore';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { formatIdent, isReadStatement, isSubquery, locateError, quoteIdent, splitStatements } from '@/lib/sqlText';
 import { toast } from '@/lib/toast';
@@ -76,7 +76,11 @@ const Visualization = dynamic(() => import('./Visualization').then(mod => ({ def
   loading: () => <div className="animate-pulse stable-skeleton-visualization" />
 });
 
-type TabType = 'upload' | 'query' | 'visualization';
+const Dashboard = dynamic(() => import('./Dashboard').then(mod => ({ default: mod.Dashboard })), {
+  loading: () => <div className="animate-pulse stable-skeleton-visualization" />
+});
+
+type TabType = 'upload' | 'query' | 'visualization' | 'dashboard';
 
 const firstRowsSql = (tableName: string) => `SELECT *\nFROM ${formatIdent(tableName)}\nLIMIT 100;`;
 
@@ -263,6 +267,18 @@ export const TabbedWorkbench: React.FC = () => {
     setActiveTab('visualization');
   }, []);
 
+  const newChart = useCallback(() => {
+    setChart(({ source }) => ({ source, config: null }));
+    setActiveTab('visualization');
+  }, []);
+
+  const editChart = useCallback(({ id, source, config }: SavedChart) => {
+    setChart({ source, config, savedId: id });
+    setActiveTab('visualization');
+  }, []);
+
+  const showDashboard = useCallback(() => setActiveTab('dashboard'), []);
+
   const dropTable = useCallback(async (table: CatalogTable) => {
     if (!confirm(`Delete the ${table.kind} "${table.name}"? This cannot be undone.`)) return;
     const result = await executeDurableWrite(`DROP ${table.kind.toUpperCase()} ${quoteIdent(table.name)}`, [], {
@@ -379,11 +395,14 @@ export const TabbedWorkbench: React.FC = () => {
           {/* Top bar: logo + tabs on left, settings on right */}
           <header className="border-b border-border h-12 flex items-center justify-between px-4">
             <div className="flex items-center gap-3 min-w-0">
-              <Image src="/logo.webp" alt="HomeBench logo" width={24} height={24} className="rounded" />
+              <Image src="/logo.webp" alt="HomeBench logo" width={24} height={24} className="hidden rounded sm:block" />
               <TabsList className="bg-transparent p-0 rounded-none">
-                <TabsTrigger value="upload" className="rounded-none">Import<span className="hidden sm:inline">&nbsp;Data</span></TabsTrigger>
-                <TabsTrigger value="query" className="rounded-none">Query<span className="hidden sm:inline">&nbsp;Editor</span></TabsTrigger>
-                <TabsTrigger value="visualization" className="rounded-none">Visualization</TabsTrigger>
+                <TabsTrigger value="upload" className="rounded-none px-2 sm:px-3">Import<span className="hidden sm:inline">&nbsp;Data</span></TabsTrigger>
+                <TabsTrigger value="query" className="rounded-none px-2 sm:px-3">Query<span className="hidden sm:inline">&nbsp;Editor</span></TabsTrigger>
+                <TabsTrigger value="visualization" className="rounded-none px-2 sm:px-3">
+                  <span className="sm:hidden">Charts</span><span className="hidden sm:inline">Visualization</span>
+                </TabsTrigger>
+                <TabsTrigger value="dashboard" className="rounded-none px-2 sm:px-3">Dashboard</TabsTrigger>
               </TabsList>
             </div>
             <div className="flex items-center gap-2">
@@ -610,6 +629,22 @@ export const TabbedWorkbench: React.FC = () => {
                 maxPoints={chartRowLimit}
                 onOpenQuery={openQuery}
                 onImportData={() => setActiveTab('upload')}
+                onShowDashboard={showDashboard}
+              />
+            </Suspense>
+          </TabsContent>
+
+          <TabsContent value="dashboard" className="px-6 py-4">
+            <Suspense fallback={<div className="animate-pulse stable-skeleton-visualization" />}>
+              <Dashboard
+                catalog={catalog}
+                theme={theme}
+                maxPoints={chartRowLimit}
+                onNewChart={newChart}
+                onEditChart={editChart}
+                onOpenQuery={openQuery}
+                onImportData={() => setActiveTab('upload')}
+                onLoadSampleData={imports.importSampleData}
               />
             </Suspense>
           </TabsContent>

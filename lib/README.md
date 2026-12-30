@@ -15,20 +15,22 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 - `sqlText.ts`: Splits scripts into statements, tells reads from writes, quotes names and values, and finds the position of a DuckDB error in the SQL.
 - `arrowValues.ts`: Reads Arrow values the way DuckDB prints them, and writes them as CSV/TSV. `toIpc` serializes results for other tabs; Arrow's own `tableToIPC` cuts off intervals.
 - `schemaCatalog.ts`: Tables, views, columns, row counts and functions of the open database.
+- `dataChanges.ts`: Tells other tabs that the data changed. `durableOperations.ts` announces every write, and `hooks/useSchemaCatalog.ts` reloads the catalog, which makes charts read their data again.
 - `explain.ts`: Runs EXPLAIN/EXPLAIN ANALYZE and extracts the plan text.
 - `opfsUtils.ts`: OPFS helpers (file size, download DB, wipe/list OPFS) and constants (`DB_FILE_NAME`, `DB_VFS_PATH`).
 - `persistence.ts`: Session save/load/exists/delete helpers (checkpoint + flush semantics).
 - `exportUtils.ts`: Saves the full result of a query as CSV, Parquet or JSON via `COPY (...) TO`, from any tab.
 - `saveFile.ts`: Hands a file to the browser's downloads.
 - `chartQuery.ts`: What each chart type needs, suggestions for a set of columns, and the SQL behind a chart. No imports from the engine, so it is easy to test.
-- `chartData.ts`: Profiles the columns of a chart source.
+- `chartData.ts`: Profiles the columns of a chart source and loads saved charts. Shares results until the data changes.
 - `plotlyTransform.ts`: Turns the result of a chart query into a Plotly figure.
 - `plotly.ts`: Loads Plotly on first use.
-- `chartExportUtils.ts`: Export charts as PNG/SVG/HTML and the charted data as CSV/JSON.
+- `chartExportUtils.ts`: Export charts as PNG/SVG/HTML, the charted data as CSV/JSON, and a dashboard as one HTML page.
+- `dashboardStore.ts`: The charts of the dashboard and their order (Dexie/IndexedDB).
 - `dataImport.ts`: Imports files, URLs, pasted text, sample data and DuckDB databases; picks table names.
 - `dataFormats.ts`: File formats by extension and the DuckDB function that reads each.
 - `schemaDetection.ts`: Column types and sample rows of a file before it is imported.
-- `queryStore.ts`: Saved queries, history, and preferences (Dexie/IndexedDB).
+- `queryStore.ts`: The IndexedDB database (Dexie) with saved queries, history, preferences and saved charts.
 - `performanceUtils.ts`: Page sizes for the results grid, memory formatting, and query heuristics.
 - `toast.ts`: Raises notifications, which `components/Toaster.tsx` renders.
 - `multiTabQuery.ts`: Convenience wrappers for read/stream; legacy write helper is deprecated.
@@ -75,7 +77,7 @@ Tip: Prefer the `durableOperations` API from UI components. `DuckDBManager` hand
 ## Storage and Indexes
 
 - OPFS holds the persistent DuckDB database file (`opfs://homebench.db`).
-- IndexedDB stores saved queries, query tabs and history (Dexie).
+- IndexedDB stores saved queries, query tabs, history and the dashboard's charts (Dexie).
 
 ## Key Data Flows
 
@@ -165,7 +167,7 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
 - DuckDB‑WASM: Implemented. Web Worker bundle selected at runtime and instantiated.
 - Rich data support: Implemented for CSV/Parquet/JSON/XLSX via `read_*` helpers (including `read_xlsx`), and for DuckDB databases via `ATTACH`.
 - Export formats: Implemented for CSV/Parquet/JSON using `COPY (...) TO` and browser download.
-- Schema Explorer: Implemented. Reloads after statements that change the schema and when the tab becomes visible again.
+- Schema Explorer: Implemented. Reloads after every change in any tab, and when the tab becomes visible again.
 - Results virtualization/pagination: Implemented (AG Grid heuristics).
 - Performance monitoring: Duration per statement; `MemoryUsageBar` UI.
 - Session persistence: Implemented. Full DB saved/loaded via OPFS.
@@ -216,11 +218,16 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
   - `suggestFileName(query, format)`.
 
 - `chartData` / `chartQuery` / `plotlyTransform` / `chartExportUtils`
-  - `profileSource(source)`: Row count and columns of `{ kind: 'table', name }` or `{ kind: 'query', sql }`.
-  - `suggestCharts(columns)`, `withChartType(config, type, columns)`, `findMissingField(config, columns)`.
+  - `profileSource(source, tables)`: Row count and columns of `{ kind: 'table', name }` or `{ kind: 'query', sql }`. `tables` come from the catalog.
+  - `loadChart(source, config, tables, maxPoints)`: The rows of a saved chart. Rejects with a readable reason when its table or a column is gone.
+  - `suggestCharts(columns)`, `suggestDashboard(columns)`, `withChartType(config, type, columns)`, `findMissingField(config, columns)`.
   - `buildChartQuery(source, config, columns, maxPoints)`: SQL that returns one row per mark.
-  - `buildFigure({ table, config, columns, theme, useWebGL })`: `{ data, layout, notes }`.
-  - `exportChart(chart, 'png'|'svg'|'html'|'csv'|'json')`.
+  - `buildFigure({ table, config, columns, theme, useWebGL })`: `{ data, layout, notes, number? }`. `cardFigure(figure)` fits it into a card.
+  - `exportChart(chart, 'png'|'svg'|'html'|'csv'|'json')`, `exportDashboard(cards, theme)`.
+
+- `dashboardStore`
+  - `watchCharts(onChange, onError)`: The charts in order, now and after every change in any tab.
+  - `addCharts(charts)`, `updateChart(id, changes)`, `moveChart(id, targetId)`, `removeChart(id)`, `restoreChart(chart)`.
 
 ## Notes & Caveats
 

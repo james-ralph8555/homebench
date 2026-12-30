@@ -24,8 +24,9 @@
 3. Run it: Queries run locally in your browser (DuckDB‑WASM) and can be stopped at any time
 4. View results: Explore in a fast, virtualized grid, or copy the rows into a spreadsheet
 5. Visualize: Choose `Chart` above a result, or in a table's menu
-6. Export/share: Download results (CSV, Parquet, JSON) and charts (PNG, SVG, interactive HTML)
-7. Persist session: Your database is saved to OPFS automatically
+6. Build a dashboard: Keep charts with `Add to dashboard`, or let HomeBench suggest a full set for a table
+7. Export/share: Download results (CSV, Parquet, JSON), charts (PNG, SVG, interactive HTML) and whole dashboards (interactive HTML)
+8. Persist session: Your database is saved to OPFS automatically
 
 New to DuckDB SQL? Start here: https://duckdb.org/docs/stable/sql/introduction
 
@@ -57,6 +58,14 @@ A script can contain several statements. They run in order on one connection, so
 - `SQL behind this chart` shows the query, which can be opened in the editor.
 - Dates are grouped to fit the chart; time zones are shown in UTC.
 
+### Dashboard
+- `Add charts for …` fills the dashboard with headline numbers and charts that fit the table. Charts that are already there are not added twice.
+- Cards show the current data. They read it again after every change, also one made in another tab, so the dashboard can stay open next to the editor.
+- Drag a card by its title to move it. Its menu has more: edit, resize, remove, or open its SQL in the editor.
+- When a table or column is gone, its charts say so. `Edit chart` points them to another one.
+- `Export` saves all charts as one interactive web page, with the data they show. That page loads Plotly from its CDN when it is opened.
+- The dashboard is kept in this browser, like saved queries, and is the same in all tabs. `Refresh` is for charts of data outside the database, such as a query that reads a URL.
+
 ### Explain / Profile
 - The menu next to `Run` has `Explain statement`, which shows the execution plan (`EXPLAIN`), and `Run and profile statement`, which executes the statement and shows timings (`EXPLAIN ANALYZE`).
 
@@ -71,7 +80,8 @@ A script can contain several statements. They run in order on one connection, so
 - **Virtualized results grid**: AG Grid with row/column virtualization. The grid shows about the first 100,000 rows of a result; charts and exports use all of them
 - **Interactive schema explorer**: Search tables and columns, preview, summarize, chart or delete them
 - **Data export**: Export query results in CSV, Parquet, and JSON formats
-- **Visualization**: Bar, line, area, scatter, pie, histogram, box and heatmap charts of tables and query results, with suggestions based on the columns
+- **Visualization**: Bar, line, area, scatter, pie, histogram, box, heatmap and single-number charts of tables and query results, with suggestions based on the columns
+- **Dashboard**: Saved charts on one page, always drawn from the current data
 - **Refined UI**: shadcn/ui-based interface with inline schema preview, polished menus, and consolidated panels
 - **Zero setup**: Static site generation for serverless hosting - just open and start querying
 
@@ -85,7 +95,6 @@ A script can contain several statements. They run in order on one connection, so
 - Shareable workspaces: export zip with OPFS files + metadata
 - Notebook-style cells and snippets; saved query library
 - User-defined functions (JS/WASM) for lightweight transforms
-- Dashboard builder and advanced charting
 - Success metrics for core flows (import → query → export)
 
 ## Canonical Implementation Tracker
@@ -163,6 +172,7 @@ Notes:
 - `SQLEditor` (`components/SQLEditor.tsx`): CodeMirror-based SQL editor
 - `ResultsPanel` (`components/ResultsPanel.tsx`): Results of each statement of a script, with copy, chart and export
 - `Visualization` (`components/Visualization.tsx`): Chart of a table or query, configured live
+- `Dashboard` (`components/Dashboard.tsx`): Saved charts, arranged by the user
 - `SchemaExplorer` (`components/SchemaExplorer.tsx`): Searchable database schema with actions per table
 
 #### Initialization Lifecycle
@@ -177,6 +187,7 @@ Notes:
 - `/lib/scriptRunner.ts`, `/lib/sqlText.ts`: Script execution and the SQL text handling behind it
 - `/lib/dataImport.ts`: Imports from files, URLs, text and DuckDB databases
 - `/lib/chartQuery.ts`, `/lib/plotlyTransform.ts`: Chart SQL and the figures made from its result
+- `/lib/dashboardStore.ts`: Saved charts and their order in IndexedDB (Dexie)
 - `/lib/arrowValues.ts`: Reads Arrow values the way DuckDB prints them
 - `/lib/opfsUtils.ts`: Origin Private File System operations
 - `/lib/persistence.ts`: Session save/load functionality  

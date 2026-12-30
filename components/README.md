@@ -38,12 +38,17 @@ graph TD
     Visualization --> ChartTypeSelector
     Visualization --> ChartConfigSidebar
     Visualization --> ChartExportButton
+    TabbedWorkbench --> Dashboard
+    Dashboard --> DashboardCard
+    DashboardCard --> PlotlyChart
   end
 
   DuckDBProvider -->|instantiate + open OPFS DB| DuckDBWorker[(WASM Worker)]
   SavedQueries --> DexieDB[(IndexedDB: saved queries)]
   SaveQueryDialog --> DexieDB
   RecentQueries --> DexieDB
+  Visualization -->|add or update chart| DexieDB
+  Dashboard --> DexieDB
 ```
 
 ## Key Components
@@ -54,7 +59,9 @@ graph TD
 - `ResultsGrid`: AG Grid with virtualization; imports its own theme CSS. Shows one result for its lifetime, so give it a new `key` for another one.
 - `ExplainPanel`: Runs EXPLAIN/EXPLAIN ANALYZE once for the statement it was opened with and renders the plan text. Closing it stops a statement that is still running.
 - `Visualization`: Charts a table or a query. Profiles the source, suggests charts, runs the chart's SQL and draws its result. Settings apply immediately.
-- `PlotlyChart`: Draws a figure from `lib/plotlyTransform.ts` and follows the size of its container.
+- `Dashboard`: The saved charts, which can be arranged, resized, edited, removed and exported as one page. Suggests a set of charts for a table.
+- `DashboardCard`: One saved chart. Loads its data, and says what is missing when its table or columns are gone.
+- `PlotlyChart`: Draws a figure from `lib/plotlyTransform.ts` and follows the size of its container. Draws again only for a new `figure` object, so memoize it.
 - `ChartConfigSidebar`: Data source, columns and appearance of the chart. The fields come from `chartFields()` in `lib/chartQuery.ts`.
 - `FileUploader`: The import page: files, URLs, pasted text, sample data, and the list of imports.
 - `FileDropOverlay`: Accepts files dropped anywhere on the page.
@@ -100,6 +107,7 @@ Reusable, focused building blocks located in `components/ui/`:
 - Grid sizing: Prefer virtualization and conservative defaults for very large result sets.
 - Results: Reads are streamed and stop after 100k rows (`RESULT_ROW_LIMIT` in `lib/scriptRunner.ts`). The grid keeps only row numbers and reads cells from the Arrow columns when they come into view.
 - Plotly is several megabytes. Load it only through `loadPlotly()` in `lib/plotly.ts`, so there is a single copy that is fetched with the first chart.
+- Dashboard cards draw with SVG and at most 2,000 points (`MAX_CARD_POINTS`). Browsers limit the number of WebGL canvases, and Plotly needs several per chart.
 
 ## Conventions
 

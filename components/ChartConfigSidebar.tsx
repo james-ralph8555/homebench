@@ -310,7 +310,7 @@ const AppearanceSettings: React.FC<{
 }> = ({ config, onConfigChange }) => {
   const { type } = config;
   const change = (changes: Partial<ChartConfig>) => onConfigChange({ ...config, ...changes });
-  const hasAxes = type !== 'pie';
+  const hasAxes = type !== 'pie' && type !== 'number';
   const isMeasured = chartAggregates(type).length > 0;
 
   return (
@@ -337,7 +337,7 @@ const AppearanceSettings: React.FC<{
       {hasAxes && type !== 'heatmap' && (
         <Toggle id="chart-log" label="Logarithmic scale" checked={config.logScale} onChange={(logScale) => change({ logScale })} />
       )}
-      {type !== 'heatmap' && type !== 'box' && type !== 'histogram' && (
+      {type !== 'heatmap' && type !== 'box' && type !== 'histogram' && type !== 'number' && (
         <Toggle
           id="chart-legend"
           label="Legend"

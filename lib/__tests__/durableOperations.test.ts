@@ -30,12 +30,16 @@ vi.mock('../duckdbManager', () => ({
   },
 }));
 
+const announceDataChange = vi.hoisted(() => vi.fn());
+vi.mock('../dataChanges', () => ({ announceDataChange }));
+
 import { executeDurableWrite, executeReadQuery, executeScript, registerWriteCallbacks } from '../durableOperations';
 
 const signal = new AbortController().signal;
 
 beforeEach(() => {
   executed.length = 0;
+  announceDataChange.mockClear();
 });
 
 describe('executeDurableWrite', () => {
@@ -43,11 +47,13 @@ describe('executeDurableWrite', () => {
     const result = await executeDurableWrite('INSERT INTO t VALUES (1)');
     expect(result).toMatchObject({ success: true, rowsAffected: 3 });
     expect(executed.slice(-2)).toEqual(['INSERT INTO t VALUES (1)', 'CHECKPOINT']);
+    expect(announceDataChange).toHaveBeenCalledTimes(1);
   });
 
   it('returns the error of a failed write', async () => {
     expect(await executeDurableWrite('USER_SQL_THROWS')).toMatchObject({ success: false, error: 'boom' });
     expect(executed).not.toContain('CHECKPOINT');
+    expect(announceDataChange).not.toHaveBeenCalled();
   });
 
   it('does not checkpoint while another write is running', async () => {
@@ -71,6 +77,7 @@ describe('executeScript', () => {
     await executeScript(['SELECT 1', 'SELECT 2'], { signal, onResult: () => {} });
     expect(executed).toEqual(['SELECT 1', 'SELECT 2']);
     expect(onSavingChange).not.toHaveBeenCalled();
+    expect(announceDataChange).not.toHaveBeenCalled();
   });
 
   it('saves what finished before a statement failed', async () => {
@@ -82,5 +89,7 @@ describe('executeScript', () => {
     expect(onResult).toHaveBeenCalledTimes(1);
     expect(executed.slice(-3)).toEqual(['CREATE TABLE t (a INT)', 'USER_SQL_THROWS', 'CHECKPOINT']);
     expect(onSavingChange.mock.calls).toEqual([[true], [false]]);
+    // Other tabs have to show the table that was created
+    expect(announceDataChange).toHaveBeenCalledTimes(1);
   });
 });

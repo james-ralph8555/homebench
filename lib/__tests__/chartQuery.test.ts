@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Table } from 'apache-arrow';
 import { openTestDatabase } from '../../test/duckdb';
 import { toDelimited } from '../arrowValues';
-import { profileSource } from '../chartData';
+import { loadChart, profileSource } from '../chartData';
 import { chartedData } from '../chartExportUtils';
 import {
   buildChartQuery,
@@ -12,6 +12,7 @@ import {
   findMissingField,
   suggestChart,
   suggestCharts,
+  suggestDashboard,
   withChartType,
   type ChartColumn,
   type ChartConfig,
@@ -19,15 +20,21 @@ import {
   type ChartType,
 } from '../chartQuery';
 import { buildFigure } from '../plotlyTransform';
+import type { CatalogTable } from '../schemaCatalog';
 
-const TYPES: ChartType[] = ['bar', 'line', 'area', 'scatter', 'pie', 'histogram', 'box', 'heatmap'];
+const TYPES: ChartType[] = ['bar', 'line', 'area', 'scatter', 'pie', 'histogram', 'box', 'heatmap', 'number'];
 const ORDERS: ChartSource = { kind: 'table', name: 'my orders' };
 
 let query: (sql: string) => Table;
 let columns: ChartColumn[];
 
+/** Every query the code under test has sent */
+const sent: string[] = [];
 // The app reaches DuckDB through a browser worker; here it runs in-process
-vi.mock('../durableOperations', () => ({ executeReadQuery: async (sql: string) => query(sql) }));
+vi.mock('../durableOperations', () => ({ executeReadQuery: async (sql: string) => { sent.push(sql); return query(sql); } }));
+
+// A new list of tables stands for changed data, so nothing is reused
+const profile = (source: ChartSource) => profileSource(source, []);
 
 const rowsOf = (table: Table) => table.toArray().map((row) => row.toJSON());
 const chart = (type: ChartType, changes: Partial<ChartConfig> = {}): ChartConfig => ({ ...suggestChart(type, columns)!, series: undefined, ...changes });
@@ -50,12 +57,12 @@ beforeAll(async () => {
     range % 3 = 0 AS is_online,
     [range] AS tags
   FROM range(20000)`);
-  ({ columns } = await profileSource(ORDERS));
+  ({ columns } = await profile(ORDERS));
 });
 
 describe('profileSource', () => {
   it('describes the columns of a table', async () => {
-    const { rowCount } = await profileSource(ORDERS);
+    const { rowCount } = await profile(ORDERS);
     expect(rowCount).toBe(20000);
     expect(Object.fromEntries(columns.map(({ name, kind }) => [name, kind]))).toEqual({
       order_id: 'numeric',
@@ -73,7 +80,7 @@ describe('profileSource', () => {
   });
 
   it('gives repeated column names of a query names of their own', async () => {
-    const { columns: joined } = await profileSource({ kind: 'query', sql: 'SELECT 1 AS id, 2 AS id' });
+    const { columns: joined } = await profile({ kind: 'query', sql: 'SELECT 1 AS id, 2 AS id' });
     expect(joined.map(({ name }) => name)).toEqual(['id', 'id_1']);
   });
 });
@@ -110,7 +117,7 @@ describe('buildChartQuery', () => {
 
   it('leaves NaN and infinity out of measures', async () => {
     const source: ChartSource = { kind: 'query', sql: "SELECT * FROM (VALUES ('a', 1.5::DOUBLE), ('a', 'nan'), ('a', 'inf'), ('b', 'nan')) t(k, v)" };
-    const { columns: sourceColumns } = await profileSource(source);
+    const { columns: sourceColumns } = await profile(source);
     for (const aggregate of ['sum', 'avg', 'median', 'min', 'max'] as const) {
       const config = { ...suggestChart('bar', sourceColumns)!, x: 'k', y: 'v', aggregate };
       const drawn = rowsOf(query(buildChartQuery(source, config, sourceColumns, 100)));
@@ -138,7 +145,7 @@ describe('buildChartQuery', () => {
     const source: ChartSource = { kind: 'query', sql: `
       SELECT 'c' || (range % 3) AS category, 's' || (range % 13) AS part, 1000 - range % 13 AS n FROM range(39)
       UNION ALL SELECT 'small' || range, 'rare', 900 FROM range(20)` };
-    const { columns: sourceColumns } = await profileSource(source);
+    const { columns: sourceColumns } = await profile(source);
     const config = { ...suggestChart('bar', sourceColumns)!, x: 'category', y: 'n', series: 'part', limit: 3, aggregate: 'max' as const };
     const drawn = rowsOf(query(buildChartQuery({ ...source }, { ...config, aggregate: 'sum' }, sourceColumns, 100)));
     expect(new Set(drawn.map(({ x }) => x))).toEqual(new Set(['c0', 'c1', 'c2']));
@@ -186,7 +193,7 @@ describe('buildChartQuery', () => {
   it('bins whole numbers beyond the range of BIGINT', async () => {
     for (const type of ['UBIGINT', 'HUGEINT']) {
       const source: ChartSource = { kind: 'query', sql: `SELECT (range::HUGEINT * 1000000000000000000)::${type} AS v FROM range(18)` };
-      const { columns: sourceColumns } = await profileSource(source);
+      const { columns: sourceColumns } = await profile(source);
       const config = suggestChart('histogram', sourceColumns)!;
       const drawn = rowsOf(query(buildChartQuery(source, config, sourceColumns, 100)));
       expect(drawn.reduce((sum, { y }) => sum + y, 0), type).toBe(18);
@@ -199,9 +206,17 @@ describe('buildChartQuery', () => {
     expect(drawn).toMatchObject({ n: 20000, ...expected });
   });
 
+  it('has nothing to show for a number without values', async () => {
+    const source: ChartSource = { kind: 'query', sql: "SELECT * FROM (VALUES ('nan'::DOUBLE), (NULL)) t(v)" };
+    const { columns: sourceColumns } = await profile(source);
+    const config = suggestChart('number', sourceColumns)!;
+    expect(query(buildChartQuery(source, config, sourceColumns, 100)).numRows).toBe(0);
+    expect(rowsOf(query(buildChartQuery(source, { ...config, aggregate: 'count' }, sourceColumns, 100)))).toEqual([{ y: 2 }]);
+  });
+
   it('charts a query with a trailing comment and awkward column names', async () => {
     const source: ChartSource = { kind: 'query', sql: 'SELECT region AS "the ""region""", count(*) AS n FROM "my orders" GROUP BY ALL -- done' };
-    const { columns: sourceColumns } = await profileSource(source);
+    const { columns: sourceColumns } = await profile(source);
     const [config] = suggestCharts(sourceColumns);
     expect(config).toMatchObject({ type: 'bar', x: 'the "region"', y: 'n' });
     expect(query(buildChartQuery(source, config, sourceColumns, 100)).numRows).toBe(4);
@@ -216,7 +231,7 @@ describe('buildChartQuery', () => {
             const config = { ...base, aggregate, series, x };
             const table = run(config);
             const figure = buildFigure({ table, config, columns, theme: 'dark', useWebGL: true });
-            expect(figure.data.length, JSON.stringify(config)).toBeGreaterThan(0);
+            expect(figure.data.length > 0 || figure.number !== undefined, JSON.stringify(config)).toBe(true);
             // Decimals and big integers must have become numbers on the way
             expect(() => JSON.stringify(figure), JSON.stringify(config)).not.toThrow();
           }
@@ -242,6 +257,22 @@ describe('suggestions', () => {
     expect(config).toMatchObject({ type: 'bar', x: 'note', aggregate: 'count' });
   });
 
+  it('suggests dashboards whose rows are full, for any columns', () => {
+    const text: ChartColumn = { name: 'note', type: 'VARCHAR', kind: 'category', distinct: 5000 };
+    const amount: ChartColumn = { name: 'amount', type: 'DOUBLE', kind: 'numeric', distinct: 90 };
+    for (const sourceColumns of [columns, [text], [amount], [text, amount], columns.slice(0, 4)]) {
+      let used = 0;
+      for (const { config, width } of suggestDashboard(sourceColumns)) {
+        expect(findMissingField(config, sourceColumns)).toBeNull();
+        expect(config.y).not.toBe('order_id');
+        used += width;
+        expect(used, 'a card does not fit the rest of its row').toBeLessThanOrEqual(12);
+        if (used === 12) used = 0;
+      }
+      expect(used, 'the last row has a gap').toBe(0);
+    }
+  });
+
   it('keeps the chosen columns when the new chart type can use them', () => {
     const bar = chart('bar', { x: 'region', y: 'units', aggregate: 'median' });
     expect(withChartType(bar, 'line', columns)).toMatchObject({ x: 'region', y: 'units', aggregate: 'median' });
@@ -263,6 +294,40 @@ describe('suggestions', () => {
         expect(new Set(used).size, `${from} to ${to}: ${used}`).toBe(used.length);
       }
     }
+  });
+});
+
+describe('loadChart', () => {
+  /** The catalog is a new list after every change */
+  const readCatalog = (): CatalogTable[] => [{ name: 'my orders', kind: 'table', columns: [], rowCount: 20000, comment: null }];
+
+  it('reads the same data once, and again after it changed', async () => {
+    const config = chart('bar', { x: 'region', y: 'units' });
+    const tables = readCatalog();
+    sent.length = 0;
+    await Promise.all([loadChart(ORDERS, config, tables, 100), loadChart(ORDERS, config, tables, 100)]);
+    await loadChart(ORDERS, chart('pie', { x: 'region', y: 'units' }), tables, 100);
+    // Two queries describe the source, and each chart has one of its own
+    expect(sent).toHaveLength(4);
+    await loadChart(ORDERS, config, readCatalog(), 100);
+    expect(sent).toHaveLength(7);
+  });
+
+  it('tries again after a failure', async () => {
+    const tables = readCatalog();
+    const source: ChartSource = { kind: 'query', sql: 'SELECT * FROM late' };
+    const config = { ...chart('bar'), x: 'k', y: undefined, aggregate: 'count' as const };
+    await expect(loadChart(source, config, tables, 100)).rejects.toThrow('late');
+    query("CREATE TABLE late AS SELECT 'a' AS k");
+    expect((await loadChart(source, config, tables, 100)).table.numRows).toBe(1);
+  });
+
+  it('says what a saved chart is missing', async () => {
+    const tables = readCatalog();
+    await expect(loadChart(ORDERS, chart('bar'), [], 100)).rejects.toThrow('The table "my orders" no longer exists.');
+    await expect(loadChart(ORDERS, chart('bar', { x: 'country', y: 'units' }), tables, 100)).rejects.toThrow('"country"');
+    // Still there, but no longer a number
+    await expect(loadChart(ORDERS, chart('bar', { x: 'region', y: 'customer' }), tables, 100)).rejects.toThrow('"customer"');
   });
 });
 
@@ -308,9 +373,24 @@ describe('buildFigure', () => {
     expect(regions.data.map(({ name }) => name).sort()).toEqual(['(none)', 'East', 'North', 'South']);
   });
 
+  it('shortens large numbers and gives them in full as well', () => {
+    const number = (value: string) => {
+      const config = chart('number', { aggregate: 'max', y: 'v' });
+      const { number: text, notes } = buildFigure({ table: query(`SELECT (${value})::DOUBLE AS y`), config, columns, theme: 'dark', useWebGL: false });
+      return [text, ...notes];
+    };
+    expect(number('4211532.55')).toEqual(['4.21M', '4,211,532.55']);
+    expect(number('-3.5e9')).toEqual(['-3.5B', '-3,500,000,000']);
+    expect(number('148189.1')).toEqual(['148,189', '148,189.1']);
+    expect(number('5000')).toEqual(['5,000']);
+    expect(number('999.987')).toEqual(['999.99']);
+    expect(number('0.01234')).toEqual(['0.0123']);
+    expect(number('0')).toEqual(['0']);
+  });
+
   it('says how many values have no place in a pie', async () => {
     const source: ChartSource = { kind: 'query', sql: "SELECT * FROM (VALUES ('a', 5), ('b', 0), ('c', -3), ('d', NULL)) t(k, v)" };
-    const { columns: sourceColumns } = await profileSource(source);
+    const { columns: sourceColumns } = await profile(source);
     const config = suggestChart('pie', sourceColumns)!;
     const table = query(buildChartQuery(source, config, sourceColumns, 100));
     const { data, notes } = buildFigure({ table, config, columns: sourceColumns, theme: 'dark', useWebGL: false });

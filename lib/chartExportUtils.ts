@@ -1,8 +1,9 @@
 /** Saves charts and their data as files, entirely in the browser. */
 
 import type { Table as ArrowTable } from 'apache-arrow';
+import type { Config } from 'plotly.js';
 import { cellValue, namedColumns, toDelimited, type NamedColumn } from './arrowValues';
-import { chartAggregates, measureLabel, type ChartConfig } from './chartQuery';
+import { chartAggregates, measureLabel, type ChartConfig, type ChartWidth } from './chartQuery';
 import { loadPlotly } from './plotly';
 import { CHART_THEMES, type ChartFigure } from './plotlyTransform';
 import { saveBlob, saveUrl } from './saveFile';
@@ -16,6 +17,12 @@ export interface ExportedChart {
   config: ChartConfig;
   title: string;
   theme: 'light' | 'dark';
+}
+
+export interface ExportedCard {
+  title: string;
+  figure: ChartFigure;
+  width: ChartWidth;
 }
 
 /** Save the chart in the given format. Returns the file name. */
@@ -82,28 +89,85 @@ export function chartedData({ table, config }: Pick<ExportedChart, 'table' | 'co
   });
 }
 
-/** A standalone page with the interactive chart. Opening it loads Plotly from its CDN. */
-async function chartPage(chart: ExportedChart): Promise<string> {
+/** Save all charts of a dashboard as one interactive page. Returns the file name. */
+export async function exportDashboard(cards: readonly ExportedCard[], theme: 'light' | 'dark'): Promise<string> {
+  const date = new Date();
+  const fileName = `dashboard-${date.toISOString().slice(0, 10)}.html`;
+  const { text, grid } = CHART_THEMES[theme];
+  const plots = cards.flatMap(({ figure }, i) => (figure.number === undefined ? [{ id: `chart-${i}`, figure }] : []));
+  const page = await standalonePage({
+    title: 'Dashboard',
+    theme,
+    style: `
+    body { padding: 24px; color: ${text}; font: 14px/1.5 Inter, system-ui, sans-serif; }
+    main { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+    section { border: 1px solid ${grid}; border-radius: 8px; padding: 12px; }
+    h1 { margin: 0; font-size: 18px; }
+    h2 { margin: 0 0 4px; font-size: 14px; font-weight: 500; }
+    p { margin: 0; font-size: 12px; opacity: 0.7; }
+    header { margin-bottom: 16px; }
+    .number { font-size: 30px; font-weight: 600; opacity: 1; }
+    .chart { height: 320px; }
+    @media (max-width: 900px) { section { grid-column: 1 / -1 !important; } }
+    @media print { section { break-inside: avoid; } }`,
+    body: `<header><h1>Dashboard</h1><p>${escapeHtml(date.toLocaleString())}</p></header>
+  <main>${cards.map(({ title, figure, width }, i) => `
+    <section style="grid-column: span ${width}">
+      <h2>${escapeHtml(title)}</h2>
+      ${figure.number === undefined ? `<div class="chart" id="chart-${i}"></div>` : `<p class="number">${escapeHtml(figure.number)}</p>`}
+      ${figure.notes.map((note) => `<p>${escapeHtml(note)}</p>`).join('')}
+    </section>`).join('')}
+  </main>`,
+    script: plots.map(({ id, figure }) => newPlot(id, figure, { responsive: true, displayModeBar: false })).join('\n    '),
+  });
+  saveBlob(new Blob([page], { type: 'text/html' }), fileName);
+  return fileName;
+}
+
+async function chartPage({ title, figure, theme }: ExportedChart): Promise<string> {
+  return standalonePage({
+    title,
+    theme,
+    style: `
+    html, body, #chart { height: 100%; }`,
+    body: '<div id="chart"></div>',
+    script: newPlot('chart', figure, { responsive: true, displaylogo: false }),
+  });
+}
+
+// Titles and data can contain markup, which must neither run nor end the script
+const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const toScript = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
+
+const newPlot = (id: string, { data, layout }: ChartFigure, config: Partial<Config>) =>
+  `Plotly.newPlot('${id}', ${toScript(data)}, ${toScript({ ...layout, autosize: true })}, ${toScript(config)});`;
+
+interface Page {
+  title: string;
+  theme: 'light' | 'dark';
+  style: string;
+  body: string;
+  script: string;
+}
+
+/** A page that works on its own. Opening it loads Plotly from its CDN. */
+async function standalonePage({ title, theme, style, body, script }: Page): Promise<string> {
   const { version } = await loadPlotly();
-  // Titles and data can contain markup, which must neither run nor end the script
-  const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  const toScript = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(chart.title)}</title>
+  <title>${escapeHtml(title)}</title>
   <script src="https://cdn.plot.ly/plotly-${version}.min.js"></script>
   <style>
-    html, body { height: 100%; margin: 0; background: ${CHART_THEMES[chart.theme].background}; }
-    #chart { height: 100%; }
+    body { margin: 0; background: ${CHART_THEMES[theme].background}; }${style}
   </style>
 </head>
 <body>
-  <div id="chart"></div>
+  ${body}
   <script>
-    Plotly.newPlot('chart', ${toScript(chart.figure.data)}, ${toScript({ ...chart.figure.layout, autosize: true })}, { responsive: true, displaylogo: false });
+    ${script}
   </script>
 </body>
 </html>

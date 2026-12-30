@@ -9,6 +9,8 @@ export interface ChartFigure {
   layout: Partial<Layout>;
   /** What the chart leaves out, for display next to it */
   notes: string[];
+  /** The text of a number chart, for places that show it without Plotly */
+  number?: string;
 }
 
 interface FigureOptions {
@@ -48,7 +50,7 @@ const compareCells = (a: Cell, b: Cell): number =>
 
 export function buildFigure({ table, config, columns, theme, useWebGL }: FigureOptions): ChartFigure {
   const colors = CHART_THEMES[theme];
-  const { data, layout, notes } = buildTraces(table, config, columns, useWebGL);
+  const { data, layout, notes, number } = buildTraces(table, config, columns, useWebGL);
   const axisStyle: Partial<LayoutAxis> = {
     gridcolor: colors.grid,
     zerolinecolor: colors.line,
@@ -62,6 +64,7 @@ export function buildFigure({ table, config, columns, theme, useWebGL }: FigureO
   return {
     data,
     notes,
+    number,
     layout: {
       title: { text: config.title || chartTitle(config), x: 0.02, xanchor: 'left', font: { size: 16 } },
       font: { family: 'Inter, system-ui, sans-serif', size: 12, color: colors.text },
@@ -80,8 +83,23 @@ export function buildFigure({ table, config, columns, theme, useWebGL }: FigureO
   };
 }
 
+/** The same figure for a card, which has less room and shows the title itself. */
+export function cardFigure(figure: ChartFigure): ChartFigure {
+  const { title: _title, ...layout } = figure.layout;
+  return {
+    ...figure,
+    layout: {
+      ...layout,
+      margin: { l: 48, r: 16, t: 8, b: 36 },
+      legend: { ...layout.legend, orientation: 'h', x: 0, y: 1.02, yanchor: 'bottom' },
+    },
+  };
+}
+
 function buildTraces(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[], useWebGL: boolean): ChartFigure {
   switch (config.type) {
+    case 'number':
+      return numberFigure(table);
     case 'pie':
       return pieFigure(table, config);
     case 'histogram':
@@ -95,6 +113,30 @@ function buildTraces(table: ArrowTable, config: ChartConfig, columns: readonly C
     default:
       return groupedFigure(table, config, columns, useWebGL);
   }
+}
+
+const UNITS = [{ size: 1e12, suffix: 'T' }, { size: 1e9, suffix: 'B' }, { size: 1e6, suffix: 'M' }];
+
+function numberFigure(table: ArrowTable): ChartFigure {
+  const value = Number(cells(table, 'y')[0]);
+  const size = Math.abs(value);
+  const format = (n: number, options: Intl.NumberFormatOptions) => n.toLocaleString('en-US', options);
+  const inFull = format(value, size < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 2 });
+  const unit = UNITS.find((candidate) => size >= candidate.size);
+  const number = unit
+    ? `${format(value / unit.size, { maximumSignificantDigits: 3 })}${unit.suffix}`
+    : size >= 1000 ? format(value, { maximumFractionDigits: 0 }) : inFull;
+  return {
+    data: [],
+    number,
+    notes: number === inFull ? [] : [inFull],
+    layout: {
+      annotations: [{ text: number, x: 0.5, y: 0.5, xref: 'paper', yref: 'paper', showarrow: false, font: { size: 72 } }],
+      xaxis: { visible: false },
+      yaxis: { visible: false },
+      dragmode: false,
+    },
+  };
 }
 
 /** Axis for the values of a column. Categories keep the order the query put them in. */

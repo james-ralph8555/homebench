@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDuckDB } from '@/contexts/DuckDBContext';
+import { onDataChange } from '@/lib/dataChanges';
 import { loadCatalog, loadFunctions, type CatalogTable, type SqlFunction } from '@/lib/schemaCatalog';
 import { logger } from '@/lib/logger';
 import { toErrorMessage } from '@/lib/utils';
@@ -49,12 +50,22 @@ export function useSchemaCatalog(): SchemaCatalog {
     if (!isReady) return;
     void refresh();
     loadFunctions().then(setFunctions, (e: unknown) => logger.warn('Could not load SQL functions for completion:', e));
-    // Another tab may have changed the schema while this one was in the background
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void load(true);
+    // Another tab changed the data. A hidden tab catches up when someone looks at it.
+    let isOutdated = false;
+    const catchUp = () => {
+      if (document.visibilityState !== 'visible') return;
+      void load(!isOutdated);
+      isOutdated = false;
     };
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-    return () => document.removeEventListener('visibilitychange', refreshWhenVisible);
+    const stopListening = onDataChange(() => {
+      isOutdated = true;
+      catchUp();
+    });
+    document.addEventListener('visibilitychange', catchUp);
+    return () => {
+      stopListening();
+      document.removeEventListener('visibilitychange', catchUp);
+    };
   }, [isReady, load, refresh]);
 
   return { tables, functions, isLoaded, isLoading, error, refresh };

@@ -6,7 +6,7 @@ HomeBench is a client-only Next.js application (App Router) that runs DuckDB ent
 
 - Frontend: Next.js (App Router) + TypeScript + TailwindCSS
 - Database: DuckDB‑WASM in a Web Worker (bundle selected at runtime)
-- Persistence: OPFS stores the DuckDB database; IndexedDB stores saved queries, query tabs and history
+- Persistence: OPFS stores the DuckDB database; IndexedDB stores saved queries, query tabs, history and the dashboard
 - Deployment: Static export + CDN; no server required
 
 ## Canonical Tracker
@@ -28,7 +28,7 @@ flowchart LR
   B -->|"results (Arrow/JSON)"| O
   O --> A
   A -->|"auto-save/restore"| C[OPFS\nhomebench.db]
-  A -->|"saved queries"| D[IndexedDB\nDexie]
+  A -->|"saved queries + charts"| D[IndexedDB\nDexie]
   A -->|"file handles"| F[(Browser File APIs)]
   F -->|"register/read*"| B
 
@@ -147,9 +147,10 @@ flowchart LR
 ```
 
 - **`lib/chartQuery.ts`**: What each chart type needs, suggestions, and the SQL for a configuration.
-- **`lib/chartData.ts`**: Column kinds, distinct counts and date ranges of a source.
+- **`lib/chartData.ts`**: Column kinds, distinct counts and date ranges of a source, and the rows of saved charts. Results are reused until the catalog's `tables` are a new object, which they are after every change.
 - **`lib/plotlyTransform.ts`**: Turns the result into a Plotly figure, with notes about anything left out.
 - **`components/Visualization.tsx`**: Runs the above and applies settings as they change. Appearance settings do not run a query.
+- **`components/Dashboard.tsx`**: Shows the charts saved in `lib/dashboardStore.ts`. A saved chart is its source and `ChartConfig`, never its data, so it always shows the current one.
 
 ## Related Docs
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ChartArea, ChartCandlestick, ChartColumn, ChartColumnBig, ChartLine, ChartPie, ChartScatter, Grid3x3, type LucideIcon } from 'lucide-react';
+import { ChartArea, ChartCandlestick, ChartColumn, ChartColumnBig, ChartLine, ChartPie, ChartScatter, Grid3x3, Hash, type LucideIcon } from 'lucide-react';
 import type { ChartType } from '@/lib/chartQuery';
 import { cn } from '@/lib/utils';
 
@@ -14,6 +14,7 @@ export const CHART_ICONS: Record<ChartType, LucideIcon> = {
   histogram: ChartColumnBig,
   box: ChartCandlestick,
   heatmap: Grid3x3,
+  number: Hash,
 };
 
 const CHART_TYPES: { type: ChartType; label: string; description: string }[] = [
@@ -25,6 +26,7 @@ const CHART_TYPES: { type: ChartType; label: string; description: string }[] = [
   { type: 'histogram', label: 'Histogram', description: 'Show how a number is distributed' },
   { type: 'box', label: 'Box', description: 'Compare distributions between groups' },
   { type: 'heatmap', label: 'Heatmap', description: 'Compare a value across two dimensions' },
+  { type: 'number', label: 'Number', description: 'Show a single value' },
 ];
 
 interface ChartTypeSelectorProps {

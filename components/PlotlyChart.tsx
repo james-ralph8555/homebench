@@ -16,14 +16,17 @@ const CONFIG: Partial<Config> = {
   // The Export menu makes images with a readable background; this button would not
   modeBarButtonsToRemove: ['toImage', 'lasso2d', 'select2d'],
 };
-
-const CHART_HEIGHT = 480;
+const PLAIN_CONFIG: Partial<Config> = { displayModeBar: false };
 
 interface PlotlyChartProps {
   figure: ChartFigure;
+  height?: number;
+  /** Buttons to zoom and pan, shown while the pointer is over the chart */
+  hasToolbar?: boolean;
 }
 
-export const PlotlyChart: React.FC<PlotlyChartProps> = ({ figure }) => {
+/** Drawing takes a while, so it only happens again when the figure is a new one. */
+export const PlotlyChart = React.memo(function PlotlyChart({ figure, height = 480, hasToolbar = true }: PlotlyChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<HTMLElement | null>(null);
 
@@ -40,16 +43,16 @@ export const PlotlyChart: React.FC<PlotlyChartProps> = ({ figure }) => {
 
   return (
     // Tailwind makes every svg a block, which would stack the toolbar buttons
-    <div ref={containerRef} className="[&_.modebar-btn_svg]:inline" style={{ height: CHART_HEIGHT }}>
+    <div ref={containerRef} className="[&_.modebar-btn_svg]:inline" style={{ height }}>
       <Suspense fallback={<div className="h-full animate-pulse rounded-md bg-muted/40" />}>
         <Plot
           data={figure.data}
           layout={{ ...figure.layout, autosize: true }}
-          config={CONFIG}
+          config={hasToolbar ? CONFIG : PLAIN_CONFIG}
           onInitialized={(_figure, graph) => { graphRef.current = graph; }}
           style={{ width: '100%', height: '100%' }}
         />
       </Suspense>
     </div>
   );
-};
+});

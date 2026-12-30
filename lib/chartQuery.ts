@@ -9,13 +9,16 @@
 
 import { asSubquery, quoteIdent } from './sqlText';
 
-export type ChartType = 'bar' | 'line' | 'area' | 'scatter' | 'pie' | 'histogram' | 'box' | 'heatmap';
+export type ChartType = 'bar' | 'line' | 'area' | 'scatter' | 'pie' | 'histogram' | 'box' | 'heatmap' | 'number';
 export type Aggregate = 'sum' | 'avg' | 'median' | 'min' | 'max' | 'count' | 'count_distinct';
 export type TimeGrain = 'none' | 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year';
 export type ColumnKind = 'numeric' | 'datetime' | 'category' | 'other';
 export type ChartField = 'x' | 'y' | 'series' | 'size';
 
 export type ChartSource = { kind: 'table'; name: string } | { kind: 'query'; sql: string };
+
+/** How much of a dashboard row a chart takes up, in twelfths */
+export type ChartWidth = 3 | 4 | 6 | 12;
 
 export interface ChartColumn {
   name: string;
@@ -114,6 +117,8 @@ export function chartFields({ type, aggregate }: Pick<ChartConfig, 'type' | 'agg
       return [dimension('x', 'Slices'), ...measure('Size')];
     case 'heatmap':
       return [dimension('x', 'Columns'), dimension('series', 'Rows'), ...measure('Color')];
+    case 'number':
+      return measure('Value');
     case 'bar':
       return [dimension('x', 'Category'), ...measure('Value'), dimension('series', 'Split by', false)];
     case 'line':
@@ -151,14 +156,18 @@ const HEADLINE_NAME = /revenue|sales|amount|total|profit|turnover/i;
 /** Adding up prices or rates means nothing */
 const AVERAGED_NAME = /(price|rate|ratio|percent|pct|score|avg|average|mean|median|temperature|age)$/i;
 
+/** Numeric columns worth measuring, the most telling one first. */
+function findMeasures(columns: readonly ChartColumn[]): ChartColumn[] {
+  const measures = columns.filter(({ kind, name }) => kind === 'numeric' && !IDENTIFIER_NAME.test(name) && !CALENDAR_NAME.test(name));
+  const headline = measures.find(({ name }) => HEADLINE_NAME.test(name));
+  return headline ? [headline, ...measures.filter((column) => column !== headline)] : measures;
+}
+
 /** A sensible chart of the given type for these columns, or null if they do not fit it. */
 export function suggestChart(type: ChartType, columns: readonly ChartColumn[]): ChartConfig | null {
-  const numeric = columns.filter(({ kind, name }) => kind === 'numeric' && !IDENTIFIER_NAME.test(name));
-  const measures = numeric.filter(({ name }) => !CALENDAR_NAME.test(name));
-  const headline = measures.find(({ name }) => HEADLINE_NAME.test(name));
-  const measure = headline ?? measures[0];
-  const otherMeasure = measures.find((column) => column !== measure);
-  const time = columns.find(({ kind }) => kind === 'datetime') ?? numeric.find(({ name }) => CALENDAR_NAME.test(name));
+  const [measure, otherMeasure] = findMeasures(columns);
+  const time = columns.find(({ kind }) => kind === 'datetime')
+    ?? columns.find(({ kind, name }) => kind === 'numeric' && CALENDAR_NAME.test(name));
   const categories = columns.filter(({ kind }) => kind === 'category');
   // Columns with few values make readable groups; names and free text do not
   const [group, otherGroup] = categories.filter(({ distinct }) => distinct >= 2 && distinct <= 50);
@@ -191,6 +200,8 @@ export function suggestChart(type: ChartType, columns: readonly ChartColumn[]): 
       return measure ? { ...base, x: measure.name } : null;
     case 'box':
       return measure ? { ...base, x: group?.name } : null;
+    case 'number':
+      return base;
   }
 }
 
@@ -201,6 +212,24 @@ export function suggestCharts(columns: readonly ChartColumn[]): ChartConfig[] {
   if (suggestions.length > 0) return suggestions;
   const anyColumn = columns.find(({ kind }) => kind !== 'other');
   return [{ ...DEFAULT_CONFIG, type: 'bar', aggregate: 'count', x: anyColumn?.name }];
+}
+
+/** A first dashboard for these columns: a row of headline numbers, then the suggested charts. */
+export function suggestDashboard(columns: readonly ChartColumn[]): { config: ChartConfig; width: ChartWidth }[] {
+  const numbers: ChartConfig[] = findMeasures(columns).slice(0, 3).map(({ name }) => ({
+    ...DEFAULT_CONFIG,
+    type: 'number',
+    y: name,
+    aggregate: AVERAGED_NAME.test(name) ? 'avg' : 'sum',
+  }));
+  numbers.push({ ...DEFAULT_CONFIG, type: 'number', aggregate: 'count' });
+  const numberWidth = ([12, 6, 4, 3] as const)[numbers.length - 1];
+  const charts = suggestCharts(columns);
+  return [
+    ...numbers.map((config) => ({ config, width: numberWidth })),
+    // Two charts share a row. If their number is odd, the first has one to itself.
+    ...charts.map((config, i) => ({ config, width: i === 0 && charts.length % 2 === 1 ? 12 as const : 6 as const })),
+  ];
 }
 
 /** Switch the chart type, keeping every chosen column the new type can use. */
@@ -262,6 +291,8 @@ export function chartTitle(config: ChartConfig): string {
       return `Distribution of ${x}`;
     case 'box':
       return x ? `${y} by ${x}` : `Distribution of ${y}`;
+    case 'number':
+      return measureLabel(config);
     default:
       return `${measureLabel(config)} by ${x}${series ? ` and ${series}` : ''}`;
   }
@@ -365,6 +396,9 @@ export function buildChartQuery(
       return boxQuery(from, config, find(config.x));
     case 'pie':
       return pieQuery(from, config, find(config.x)!, find(config.y));
+    case 'number':
+      // Without any values there is no row, like in the other queries
+      return `SELECT y FROM (SELECT ${measureSql(config, find(config.y))} AS y FROM ${from}) WHERE y IS NOT NULL`;
     default:
       return groupedQuery(from, config, { x: find(config.x)!, y: find(config.y), series: find(config.series) }, maxPoints);
   }

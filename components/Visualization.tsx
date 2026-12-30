@@ -2,9 +2,9 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Table as ArrowTable } from 'apache-arrow';
-import { ChartColumnIcon, LoaderCircle, SquarePen } from 'lucide-react';
+import { ChartColumnIcon, LayoutDashboard, LoaderCircle, Save, SquarePen } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { profileSource, type SourceProfile } from '@/lib/chartData';
+import { profileSource, type LoadedChart, type SourceProfile } from '@/lib/chartData';
 import {
   buildChartQuery,
   chartTitle,
@@ -15,9 +15,11 @@ import {
   type ChartConfig,
   type ChartSource,
 } from '@/lib/chartQuery';
+import { addCharts, updateChart } from '@/lib/dashboardStore';
 import { executeReadQuery } from '@/lib/durableOperations';
 import { buildFigure } from '@/lib/plotlyTransform';
 import type { CatalogTable } from '@/lib/schemaCatalog';
+import { toast } from '@/lib/toast';
 import { cn, formatRowCount, toErrorMessage } from '@/lib/utils';
 import { ChartConfigSidebar } from './ChartConfigSidebar';
 import { ChartExportButton } from './ChartExportButton';
@@ -28,6 +30,8 @@ import { PlotlyChart } from './PlotlyChart';
 export interface ChartState {
   source: ChartSource | null;
   config: ChartConfig | null;
+  /** The chart of the dashboard this is an edited version of */
+  savedId?: number;
 }
 
 interface VisualizationProps {
@@ -42,14 +46,7 @@ interface VisualizationProps {
   maxPoints: number;
   onOpenQuery: (sql: string, label: string) => void;
   onImportData: () => void;
-}
-
-/** A finished chart query with the settings it was made for */
-interface LoadedChart {
-  sql: string;
-  table: ArrowTable;
-  config: ChartConfig;
-  columns: ChartColumn[];
+  onShowDashboard: () => void;
 }
 
 const NO_COLUMNS: ChartColumn[] = [];
@@ -69,13 +66,14 @@ export const Visualization: React.FC<VisualizationProps> = ({
   maxPoints,
   onOpenQuery,
   onImportData,
+  onShowDashboard,
 }) => {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [profile, setProfile] = useState<{ source: ChartSource; value: SourceProfile } | null>(null);
   const [chart, setChart] = useState<LoadedChart | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const { source: chosenSource, config: chosenConfig } = state;
+  const { source: chosenSource, config: chosenConfig, savedId } = state;
   const source = useMemo<ChartSource | null>(() => {
     if (chosenSource && (chosenSource.kind === 'query' || tables.some(({ name }) => name === chosenSource.name))) return chosenSource;
     if (latestQuery !== null) return { kind: 'query', sql: latestQuery };
@@ -87,7 +85,7 @@ export const Visualization: React.FC<VisualizationProps> = ({
     if (!source) return;
     let isCurrent = true;
     setError(null);
-    profileSource(source).then(
+    profileSource(source, tables).then(
       (value) => { if (isCurrent) setProfile({ source, value }); },
       (e: unknown) => { if (isCurrent) setError(toErrorMessage(e)); }
     );
@@ -149,16 +147,41 @@ export const Visualization: React.FC<VisualizationProps> = ({
     );
   }
 
-  const changeConfig = (next: ChartConfig) => onStateChange({ source, config: next });
+  const changeConfig = (next: ChartConfig) => onStateChange({ ...state, source, config: next });
   const isLoading = !error && !missingField && !isUpToDate;
   const title = config ? config.title || chartTitle(config) : '';
+  const finished = isUpToDate && figure && config ? { figure, table: chart.table, config, title, theme } : null;
+
+  /** Save the chart, in place of the edited one if its id is given. */
+  const save = async (replacedId?: number) => {
+    if (!config) return;
+    try {
+      const isReplaced = replacedId !== undefined && await updateChart(replacedId, { source, config });
+      if (!isReplaced) await addCharts([{ source, config, width: config.type === 'number' ? 3 : 6 }]);
+      onStateChange({ source, config });
+      if (isReplaced) onShowDashboard();
+      else toast({ variant: 'success', title: 'Added to the dashboard', action: { label: 'View', onClick: onShowDashboard } });
+    } catch (e) {
+      toast({ variant: 'error', title: 'Could not save the chart', description: toErrorMessage(e) });
+    }
+  };
 
   return (
     <div className={cn('grid items-start gap-4', isSidebarCollapsed ? 'lg:grid-cols-[minmax(0,1fr)_2.25rem]' : 'lg:grid-cols-[minmax(0,1fr)_19rem]')}>
       <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           {config && <ChartTypeSelector value={config.type} onChange={(type) => changeConfig(withChartType(config, type, columns))} />}
-          <ChartExportButton chart={isUpToDate && figure && config ? { figure, table: chart.table, config, title, theme } : null} />
+          <div className="flex flex-wrap gap-2">
+            {savedId !== undefined && (
+              <Button size="sm" disabled={!finished} onClick={() => void save(savedId)}>
+                <Save className="h-3.5 w-3.5" /> Save changes
+              </Button>
+            )}
+            <Button variant="outline" size="sm" disabled={!finished} onClick={() => void save()}>
+              <LayoutDashboard className="h-3.5 w-3.5" /> {savedId === undefined ? 'Add to dashboard' : 'Add as new chart'}
+            </Button>
+            <ChartExportButton chart={finished} />
+          </div>
         </div>
 
         {suggestions.length > 1 && (
@@ -194,7 +217,7 @@ export const Visualization: React.FC<VisualizationProps> = ({
             </p>
           ) : figure ? (
             <div className={cn('transition-opacity', isLoading && 'opacity-50')}>
-              <PlotlyChart figure={figure} />
+              <PlotlyChart figure={figure} hasToolbar={figure.number === undefined} />
             </div>
           ) : (
             <p className="py-24 text-center text-sm text-muted-foreground">
@@ -227,7 +250,7 @@ export const Visualization: React.FC<VisualizationProps> = ({
 
       <ChartConfigSidebar
         source={source}
-        onSourceChange={(next) => onStateChange({ source: next, config })}
+        onSourceChange={(next) => onStateChange({ ...state, source: next, config })}
         tables={tables}
         latestQuery={latestQuery}
         config={config}
