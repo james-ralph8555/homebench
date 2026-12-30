@@ -16,10 +16,11 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 - `arrowValues.ts`: Reads Arrow values the way DuckDB prints them, and writes them as CSV/TSV. `toIpc` serializes results for other tabs; Arrow's own `tableToIPC` cuts off intervals.
 - `schemaCatalog.ts`: Tables, views, columns, row counts and functions of the open database.
 - `dataChanges.ts`: Tells other tabs that the data changed. `durableOperations.ts` announces every write, and `hooks/useSchemaCatalog.ts` reloads the catalog, which makes charts read their data again.
-- `explain.ts`: Runs EXPLAIN/EXPLAIN ANALYZE and extracts the plan text.
 - `opfsUtils.ts`: OPFS helpers (file size, download DB, wipe/list OPFS) and constants (`DB_FILE_NAME`, `DB_VFS_PATH`).
-- `persistence.ts`: Session save/load/exists/delete helpers (checkpoint + flush semantics).
-- `exportUtils.ts`: Saves the full result of a query as CSV, Parquet or JSON via `COPY (...) TO`, from any tab.
+- `backup.ts`: Downloads the database with saved queries, charts and query tabs in the schema `homebench_backup`, and restores them when such a file is imported.
+- `persistentStorage.ts`: Asks the browser to keep the data when the disk is full.
+- `deleteData.ts`: Drops tables and gives their space back, or deletes everything in all windows.
+- `exportUtils.ts`: Saves the full result of a query as CSV, Excel, Parquet or JSON via `COPY (...) TO`, from any tab.
 - `saveFile.ts`: Hands a file to the browser's downloads.
 - `chartQuery.ts`: What each chart type needs, suggestions for a set of columns, and the SQL behind a chart. No imports from the engine, so it is easy to test.
 - `chartData.ts`: Profiles the columns of a chart source and loads saved charts. Shares results until the data changes.
@@ -28,14 +29,22 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 - `chartExportUtils.ts`: Export charts as PNG/SVG/HTML, the charted data as CSV/JSON, and a dashboard as one HTML page.
 - `dashboardStore.ts`: The charts of the dashboard and their order (Dexie/IndexedDB).
 - `dataImport.ts`: Imports files, URLs, pasted text, sample data and DuckDB databases; picks table names.
+- `importPlan.ts`: Decides how to read a file: the `SELECT` that returns its rows with the types its values have, beyond what DuckDB detects.
 - `dataFormats.ts`: File formats by extension and the DuckDB function that reads each.
-- `schemaDetection.ts`: Column types and sample rows of a file before it is imported.
+- `excelFile.ts`: Finds the sheets of a workbook, where their tables start, and which columns hold dates.
+- `numberFormats.ts`: Recognizes text columns with numbers written for people, and the SQL that reads them.
+- `columnConversion.ts`: Converts a column to another type, reading numbers and dates the way they are written, and counts what does not fit.
+- `columnTypes.ts`: The column types to choose from.
+- `combineTables.ts`: Finds imported tables with the same columns, and puts them into one.
+- `editTable.ts`: Renames and converts tables and columns in one transaction, and takes the charts of the table along.
+- `columnOverview.ts`: What the columns of a result contain, counted by DuckDB over all rows.
 - `queryStore.ts`: The IndexedDB database (Dexie) with saved queries, history, preferences and saved charts.
-- `performanceUtils.ts`: Page sizes for the results grid, memory formatting, and query heuristics.
-- `toast.ts`: Raises notifications, which `components/Toaster.tsx` renders.
+- `editorStore.ts`: The query tabs of each browser window. A window holds a Web Lock on its id; the next one to start takes over the tabs of windows that are gone.
+- `search.ts`: Ranks names by the words someone types.
+- `toast.ts`, `confirm.ts`: Raise notifications and questions, which `components/Toaster.tsx` and `components/ConfirmDialog.tsx` render.
 - `multiTabQuery.ts`: Convenience wrappers for read/stream; legacy write helper is deprecated.
 - `multitab/*`: Leader election and transport. See `multitab/README.md`.
-- `utils.ts`: `cn()` Tailwind class combiner, error messages, and wording of durations and row counts.
+- `utils.ts`: `cn()` Tailwind class combiner, error messages, and wording of durations, sizes and row counts.
 
 ## Quickstart
 
@@ -59,25 +68,32 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 
 - Import a file:
   - `import { importFile } from '@/lib/dataImport'`
-  - `const [{ name, rowCount }] = await importFile(file)`
+  - `const [{ name, rowCount, notes, warnings }] = await importFile(file)`. A workbook or database gives several tables. `notes` say what was read differently from how it was written, `warnings` what was lost.
+  - Options say how to read the file (`read`), which columns to keep under which names and types (`columns`), and the name of the table.
   - To read a file without importing it, use `withDataFile(file, async (registeredName) => ...)`. DuckDB‑WASM matches registered names by prefix, so reading `a.csv` would also bring in a registered `a.csv.gz`. `withDataFile` gives each file a unique name and releases it afterwards.
 
 - Supported file types for imports: `csv`, `tsv`, `txt`, `parquet`, `json`, `jsonl`, `ndjson`, `xlsx`, `duckdb`, `db`, and gzipped text files such as `csv.gz` (`dataFormats.ts`).
 
 - OPFS utilities:
-  - `downloadSavedSessionAsDuckDB()`; `getDatabaseFileSize()`; `listOpfsFiles()`; `wipeOpfsData()`
+  - `getDatabaseFileSize()`; `listOpfsFiles()`; `downloadDatabase()`, which only has the tables (prefer `downloadBackup()` from `backup.ts`); `wipeOpfsData()`
 
 Tip: Prefer the `durableOperations` API from UI components. `DuckDBManager` handles multi‑tab boot and role detection automatically.
 
 ## Excel Import/Export
 
-- Import: Uses DuckDB's native `read_xlsx('<file>', header=true)` for `.xlsx` files, also in the review of column types.
-- Export: Excel export is planned for future implementation. Currently supports CSV/Parquet/JSON formats.
+- Import: DuckDB's `read_xlsx` reads the cells, one table per sheet. It takes the width of a sheet from its first row and the type of a column from its first value, so ordinary workbooks lose columns or fail. `excelFile.ts` therefore reads the structure of the workbook itself and passes on the range. All cells are read as text and converted when every value of the column fits.
+- Sheets named like `P&L` get a plain name in a copy of the file, because `read_xlsx` does not find names with characters that XML escapes.
+- Export: `COPY ... TO (FORMAT xlsx)`. DuckDB puts a stray byte in front of the file, which strict readers take for damage; `exportUtils.ts` removes it.
+
+## Reading Numbers
+
+DuckDB can be told about separators, but then reads `12.5` as 125 if dots are said to group thousands. `importPlan.ts` leaves such columns as text at first, and `numberFormats.ts` converts one only after checking every value: all have to fit one notation. Columns that could be meant either way follow the other columns of the file.
 
 ## Storage and Indexes
 
 - OPFS holds the persistent DuckDB database file (`opfs://homebench.db`).
 - IndexedDB stores saved queries, query tabs, history and the dashboard's charts (Dexie).
+- DuckDB frees the space of a dropped table at the next checkpoint, but only the checkpoint after another change makes the file smaller. `deleteData.ts` makes such a change.
 
 ## Key Data Flows
 
@@ -93,10 +109,11 @@ sequenceDiagram
   opt URL
     UI->>I: downloadFile(address)
   end
-  UI->>I: importFile(file, source)
+  UI->>I: importFile(file, source, options)
   I->>DB: registerFileHandle(unique name, file, BROWSER_FILEREADER)
+  I->>DB: planImport: which types do the values have?
   I->>DB: names and comments of the existing tables
-  I->>DB: CREATE [OR REPLACE] TABLE name AS SELECT * FROM read_*('unique name')
+  I->>DB: CREATE [OR REPLACE] TABLE name AS SELECT ... FROM read_*('unique name')
   DB-->>I: row count
   I->>DB: COMMENT ON TABLE name IS 'Imported from source'
   I->>DB: dropFile(unique name)
@@ -166,11 +183,11 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
 - Privacy‑by‑design: Implemented. All work is in‑browser; no server calls in app code.
 - DuckDB‑WASM: Implemented. Web Worker bundle selected at runtime and instantiated.
 - Rich data support: Implemented for CSV/Parquet/JSON/XLSX via `read_*` helpers (including `read_xlsx`), and for DuckDB databases via `ATTACH`.
-- Export formats: Implemented for CSV/Parquet/JSON using `COPY (...) TO` and browser download.
+- Export formats: Implemented for CSV/Excel/Parquet/JSON using `COPY (...) TO` and browser download.
 - Schema Explorer: Implemented. Reloads after every change in any tab, and when the tab becomes visible again.
-- Results virtualization/pagination: Implemented (AG Grid heuristics).
+- Results virtualization: Implemented (AG Grid).
 - Performance monitoring: Duration per statement; `MemoryUsageBar` UI.
-- Session persistence: Implemented. Full DB saved/loaded via OPFS.
+- Session persistence: Implemented. Full DB saved/loaded via OPFS, with a backup of everything as one file.
 - Zero‑copy ingestion: Not implemented. Uploads are copied into DuckDB tables via `CREATE OR REPLACE TABLE ... AS SELECT * FROM read_*('file')`.
 - Automatic session save: Implemented. Writes trigger CHECKPOINT + flush; periodic/background flush on hide/unload.
 - Write durability & reliability: Implemented. Writes perform health checks, avoid explicit transactions (to sidestep write‑mode issues), `CHECKPOINT` after changes, and use retry/backoff with automatic recovery; real-time UI feedback; crash recovery via DuckDB's native WAL.
@@ -189,15 +206,12 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
 - `durableOperations`
   - `registerWriteCallbacks({ onSavingChange, onRecoveryNotification, onCommitSuccess })`: Wire UI spinners/toasts and receive a timestamp after successful commits.
   - `executeReadQuery(sql, params?)`: Runs read via multi‑tab path, returns Arrow Table.
-  - `executeScript(statements, { signal, onResult })`: Runs statements in order on one connection; health check and checkpoint if any of them writes.
+  - `executeScript(statements, { signal?, onResult? })`: Runs statements in order on one connection; health check and checkpoint if any of them writes.
+  - `executeTemporaryScript(statements, { signal, onResult })`: For scripts that read, and at most create temporary tables to work with.
   - `executeStreamingReadQuery(sql, params?, { format='arrow', chunkRows?, onArrowChunk?, onJsonChunk? })`: Streams results.
   - `executeDurableWrite(sql, params?, { description?, retryAttempts? })`: Health check + recovery + checkpoint + retries.
   - `checkDatabaseRecovery()`: Notifies if an OPFS session was restored.
   - `checkConnectionHealth()`: Returns `{ canRead, canWrite, error? }`.
-  - `performConnectionDiagnostics()`: Returns connection health details and environment diagnostics.
-
-- `explain`
-  - `getExplain(sql, analyze, signal)`: Returns `{ text, root? }` where `text` is plan text and `root` is a parsed plan tree when JSON explain is available. With `analyze`, the statement is executed once, like a script.
 
 - `duckdbManager`
   - `DuckDBManager.getInstance()`: Singleton orchestrator.
@@ -209,12 +223,20 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
   - `requestLeadership()`: Take Control from the tab that owns the database; resolves once this tab's database is open.
   - `reset()`: Cleanup multi‑tab and close DB (used by OPFS wipe).
 
-- `opfsUtils`
-  - `downloadSavedSessionAsDuckDB()`, `getDatabaseFileSize()`, `listOpfsFiles()`: Work in every tab.
-  - `wipeOpfsData()`.
+- `backup` / `opfsUtils`
+  - `downloadBackup()`, `downloadDatabase()`, `getDatabaseFileSize()`, `listOpfsFiles()`: Work in every tab.
+  - `restoreWorkspace(workspace, tableNames)`: Adds the queries and charts of a backup that are missing. `importFile` calls it.
+
+- `deleteData`
+  - `dropTable(table)`, `dropAllTables()`: Work in every tab.
+  - `deleteEverything()`: Takes the database over if necessary, deletes all data and settings, and reloads all windows.
+
+- `editTable` / `columnConversion`
+  - `editTable(table, { newName, columns })`: Applies all changes or none.
+  - `convertColumn(from, column, newType)`: `{ sql, lost, example, rounded }`. `describeLoss` puts it into words.
 
 - `exportUtils`
-  - `exportQueryAsFile(sql, fileName, 'CSV'|'PARQUET'|'JSON')`: Statements that only read, including `SUMMARIZE` and `DESCRIBE`.
+  - `exportQueryAsFile(sql, fileName, 'CSV'|'XLSX'|'PARQUET'|'JSON')`: Statements that only read, including `SUMMARIZE` and `DESCRIBE`.
   - `suggestFileName(query, format)`.
 
 - `chartData` / `chartQuery` / `plotlyTransform` / `chartExportUtils`
@@ -228,6 +250,7 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
 - `dashboardStore`
   - `watchCharts(onChange, onError)`: The charts in order, now and after every change in any tab.
   - `addCharts(charts)`, `updateChart(id, changes)`, `moveChart(id, targetId)`, `removeChart(id)`, `restoreChart(chart)`.
+  - `renameInCharts(rename)`, `followRename(chart, rename)`: Let the saved charts, or one that is not saved, follow a table or columns with new names.
 
 ## Notes & Caveats
 

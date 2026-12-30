@@ -22,11 +22,11 @@
 1. Import data: Drop files anywhere on the page, choose them, paste cells from a spreadsheet, or enter a URL. No data at hand? Load the sample data.
 2. Write SQL: Autocomplete knows your tables, columns and DuckDB's functions. Click a name in the schema to insert it.
 3. Run it: Queries run locally in your browser (DuckDB‑WASM) and can be stopped at any time
-4. View results: Explore in a fast, virtualized grid, or copy the rows into a spreadsheet
+4. View results: Explore in a fast, virtualized grid. Open a row to see long and nested values, or switch to `Columns` to see what each column contains. Copy the rows into a spreadsheet, or keep a result with `Save as table`.
 5. Visualize: Choose `Chart` above a result, or in a table's menu
 6. Build a dashboard: Keep charts with `Add to dashboard`, or let HomeBench suggest a full set for a table
-7. Export/share: Download results (CSV, Parquet, JSON), charts (PNG, SVG, interactive HTML) and whole dashboards (interactive HTML)
-8. Persist session: Your database is saved to OPFS automatically
+7. Export/share: Download results and tables (CSV, Excel, Parquet, JSON), charts (PNG, SVG, interactive HTML) and whole dashboards (interactive HTML)
+8. Keep it safe: Everything is saved in your browser automatically. Nobody else has a copy, so download a backup now and then (see [Your data](#your-data)).
 
 New to DuckDB SQL? Start here: https://duckdb.org/docs/stable/sql/introduction
 
@@ -34,8 +34,15 @@ New to DuckDB SQL? Start here: https://duckdb.org/docs/stable/sql/introduction
 - Formats: CSV, TSV, Parquet, JSON (also newline-delimited), Excel (.xlsx) and DuckDB database files. CSV and JSON may be gzipped.
 - Every file becomes a table named after it. Importing the same file again replaces its table; a different table with that name is kept and the new one gets a number (`sales_2`).
 - A table's comment says where it came from, which is how it is recognized. Point at the table in the schema to read it. Renaming the table keeps the comment, creating the table anew with SQL removes it.
+- Every sheet of an Excel workbook becomes a table. Titles above the data, empty first cells and stray notes are recognized. Hidden and empty sheets are left out.
+- Text columns with nothing but numbers written for people, such as `1.168,38`, `$1,234.50` or `(5.00)`, are read as numbers. Values such as `n/a` or `-` become empty. The list of imports says so whenever that happens.
+- `Adjust` next to an import changes how it was read: the separator, the number format, lines to skip, and the name, type and selection of columns. The sample follows as you type, and values that do not fit a type are struck through. To do this before anything is imported, turn on `Look at files before importing them`.
+- Files with the same columns, such as one per month, can be combined into one table. A column `source_file` says where each row came from. Importing one of the files again replaces its rows, and a new file can be added.
 - From a URL, your browser downloads the file directly from that server, without cookies or a referrer. The server has to allow this (CORS). Links to files on GitHub work as they are.
-- To change column types before importing, turn on `Review column types before importing files`.
+
+### Tables
+- The menu of a table in the schema has everything that can be done with it: query, chart, export, edit and delete.
+- `Edit names and types` renames the table and its columns, converts or removes columns, and says beforehand which values do not fit a new type. Dates are read as they are written, for example `12/31/2025` or `31.12.2025`. Charts on the dashboard follow the new names; SQL in saved queries and views does not.
 
 ### Keyboard shortcuts
 
@@ -45,15 +52,18 @@ On macOS, use Cmd instead of Ctrl.
 | --- | --- |
 | Ctrl+Enter | Run the selected SQL, or everything |
 | Ctrl+Shift+Enter | Run the statement at the cursor |
-| Ctrl+S | Save the query |
+| Ctrl+K | Find tables, columns, queries and actions |
+| Ctrl+S | Save the query, or update the saved one |
 | Shift+Alt+F | Format the SQL |
 | F2, Delete | Rename or close the focused query tab |
 
 A script can contain several statements. They run in order on one connection, so temporary tables and transactions work, and each statement keeps its own result.
 
+Every query tab keeps its own results and can run while you work in another one. Every browser window has its own tabs, and the tabs of closed windows come back with the next one.
+
 ### Charts
 - Charts aggregate all rows of a table or query inside DuckDB. Charting or exporting a result therefore runs its query again.
-- When there are still more points to draw than the chart row limit (Settings), as in a large scatter plot, a random sample is shown. Of many categories or series, the largest are shown. A note below the chart tells when that happens.
+- When there are still more points to draw than `Most points in a chart` in the settings allows, as in a large scatter plot, a random sample is shown. Of many categories or series, the largest are shown. A note below the chart tells when that happens.
 - NaN and infinite values are skipped.
 - `SQL behind this chart` shows the query, which can be opened in the editor.
 - Dates are grouped to fit the chart; time zones are shown in UTC.
@@ -67,33 +77,40 @@ A script can contain several statements. They run in order on one connection, so
 - The dashboard is kept in this browser, like saved queries, and is the same in all tabs. `Refresh` is for charts of data outside the database, such as a query that reads a URL.
 
 ### Explain / Profile
-- The menu next to `Run` has `Explain statement`, which shows the execution plan (`EXPLAIN`), and `Run and profile statement`, which executes the statement and shows timings (`EXPLAIN ANALYZE`).
+- The menu next to `Run` has `Explain statement`, which shows the execution plan (`EXPLAIN`), and `Run and profile statement`, which executes the statement and shows timings (`EXPLAIN ANALYZE`). The plan appears in place of the results.
+
+### Your data
+- Tables, saved queries, charts and query tabs are stored in this browser, on this device. Clearing the browser data deletes them.
+- HomeBench asks the browser to keep the data even when the disk is full. Settings shows whether it agreed.
+- `Settings` → `Backup` downloads one DuckDB database with everything: all tables and views, saved queries, the dashboard and query tabs. Import that file like any other to get them back, here or in another browser. Any DuckDB can open it as well.
+- Deleting a table gives its space back to the device. `Settings` → `Delete` removes all tables, or everything at once.
 
 ## Core Features (Implemented)
 
 - **Privacy by design**: All data stays on your device; nothing is sent to a server
 - **High-performance analytics**: Run SQL over millions of rows at interactive speeds using DuckDB-WASM
 - **Multiple data formats**: Import and join CSV, TSV, Parquet, JSON, Excel (.xlsx) and DuckDB databases, from files, URLs or the clipboard
-- **Script editor**: Query tabs, live autocomplete, formatting, error positions marked in the SQL, and results per statement
+- **Imports that can be corrected**: Workbooks with several sheets and titles, numbers in local notation, one file per month in one table, and settings that can be changed afterwards
+- **Script editor**: Query tabs with results of their own, live autocomplete, formatting, error positions marked in the SQL, and results per statement
+- **Search**: Ctrl+K finds tables, columns, open tabs, saved and recent queries, and actions
 - **Persistent sessions**: Full database snapshots saved to Origin Private File System (OPFS)
 - **Multi-tab support**: Single-writer lock mechanism enables concurrent multi-tab usage
-- **Virtualized results grid**: AG Grid with row/column virtualization. The grid shows about the first 100,000 rows of a result; charts and exports use all of them
-- **Interactive schema explorer**: Search tables and columns, preview, summarize, chart or delete them
-- **Data export**: Export query results in CSV, Parquet, and JSON formats
+- **Virtualized results grid**: AG Grid with row/column virtualization. The grid shows about the first 100,000 rows of a result; the column overview, charts and exports use all of them
+- **Interactive schema explorer**: Search tables and columns, and query, chart, export, edit or delete them
+- **Data export**: Export query results and tables as CSV, Excel, Parquet and JSON
+- **Backup**: One file with all tables, saved queries, charts and query tabs, which restores them when it is imported
 - **Visualization**: Bar, line, area, scatter, pie, histogram, box, heatmap and single-number charts of tables and query results, with suggestions based on the columns
 - **Dashboard**: Saved charts on one page, always drawn from the current data
-- **Refined UI**: shadcn/ui-based interface with inline schema preview, polished menus, and consolidated panels
+- **Refined UI**: shadcn/ui-based interface that works with the keyboard and on phones
 - **Zero setup**: Static site generation for serverless hosting - just open and start querying
 
 ## Roadmap
 
-- **Excel export**: Export query results to Excel/XLSX format
 - External data connectors: caching of remote files, sources that need credentials
-- Advanced import controls: CSV options, date/time hints, partitioned ingest, cancel
+- Advanced import controls: partitioned ingest, cancel
 - Streaming results by default in UI (Arrow/JSON with back-pressure)
 - Smart resource management: idle pre-warm of OPFS/WASM
-- Shareable workspaces: export zip with OPFS files + metadata
-- Notebook-style cells and snippets; saved query library
+- Notebook-style cells and snippets
 - User-defined functions (JS/WASM) for lightweight transforms
 - Success metrics for core flows (import → query → export)
 
@@ -168,12 +185,14 @@ Notes:
 - `DuckDBProvider` (`contexts/DuckDBContext.tsx`): Singleton DuckDB-WASM instance with OPFS persistence
 - `TabbedWorkbench` (`components/TabbedWorkbench.tsx`): Main UI orchestrating all features
 - `FileUploader` (`components/FileUploader.tsx`): Import page for files, URLs, pasted text and sample data
-- `SchemaPreviewInline` (`components/SchemaPreviewInline.tsx`): Optional review of column types before an import, with a live converted sample
+- `ImportReviewPanel` (`components/ImportReviewPanel.tsx`): How a file is read, with a live sample, before or after it is imported
+- `QueryWorkspace` (`components/QueryWorkspace.tsx`): The query page with sidebar, editor and results
 - `SQLEditor` (`components/SQLEditor.tsx`): CodeMirror-based SQL editor
 - `ResultsPanel` (`components/ResultsPanel.tsx`): Results of each statement of a script, with copy, chart and export
 - `Visualization` (`components/Visualization.tsx`): Chart of a table or query, configured live
 - `Dashboard` (`components/Dashboard.tsx`): Saved charts, arranged by the user
 - `SchemaExplorer` (`components/SchemaExplorer.tsx`): Searchable database schema with actions per table
+- `SearchDialog` (`components/SearchDialog.tsx`): Finds tables, columns, queries and actions
 
 #### Initialization Lifecycle
 - Context state: `DuckDBProvider` exposes `initializationStage: 'not_started' | 'loading' | 'ready' | 'error'` and a computed `isReady`.
@@ -185,12 +204,13 @@ Notes:
 
 #### Engine & Storage Libraries
 - `/lib/scriptRunner.ts`, `/lib/sqlText.ts`: Script execution and the SQL text handling behind it
-- `/lib/dataImport.ts`: Imports from files, URLs, text and DuckDB databases
+- `/lib/dataImport.ts`, `/lib/importPlan.ts`: Imports from files, URLs, text and DuckDB databases, and how each file is read
+- `/lib/backup.ts`: One file with the database and everything around it
 - `/lib/chartQuery.ts`, `/lib/plotlyTransform.ts`: Chart SQL and the figures made from its result
 - `/lib/dashboardStore.ts`: Saved charts and their order in IndexedDB (Dexie)
 - `/lib/arrowValues.ts`: Reads Arrow values the way DuckDB prints them
 - `/lib/opfsUtils.ts`: Origin Private File System operations
-- `/lib/persistence.ts`: Session save/load functionality  
+- `/lib/editorStore.ts`: Query tabs per browser window
 - `/lib/exportUtils.ts`: Data export in multiple formats
 - `/lib/queryStore.ts`: Saved queries management with IndexedDB (Dexie)
 
@@ -215,8 +235,8 @@ For detailed technical specifications, see the individual component and library 
 
 ## Troubleshooting
 
-- “Running in Degraded Mode”: The browser did not let this tab open the saved database, so the tab works with an empty, temporary one. Nothing is lost. Close other HomeBench tabs, then choose “Reopen Saved Data” in the banner.
-- Database write capability corrupted: Refresh the page and retry. If it persists, download the saved session under Settings, then use “Wipe OPFS Data” as a last resort and re-import your files.
+- “Your saved data could not be opened”: The browser did not let this window open the saved database, so it works with an empty, temporary one. Nothing is lost. Close other HomeBench windows, then choose “Reopen Saved Data” in the banner.
+- Database write capability corrupted: Refresh the page and retry. If it persists, download a backup under Settings, then use `Delete` → `Everything` as a last resort and import the backup.
 
 ## Development
 

@@ -107,7 +107,7 @@ sequenceDiagram
 - Election: Web Locks API (`homebench:duckdb`) via `lib/multitab/boot.ts`; clients queue for the lock and take over as soon as the leader tab closes or reloads.
 - Transport: Queries stream over a simulated `MessagePort` on `BroadcastChannel`.
 - Streaming: Arrow IPC chunks (default 2MB) or JSON pages (`defaultChunkRows` = 20k). See `lib/multitab/types.ts`.
-- Failover: The promoted tab opens the OPFS database and serves queries; queries in flight to the old leader error with `LeaderCrashError`. "Take Control" in the instrument panel hands the database over from a live leader.
+- Failover: The promoted tab opens the OPFS database and serves queries; queries in flight to the old leader error with `LeaderCrashError`. "Run queries here" in the status bar hands the database over from a live leader.
 - API surface: `DuckDBManager.executeQuery/executeStreamingQuery` and `lib/durableOperations` hide leader/client differences.
 
 See `lib/multitab/README.md` for details.
@@ -119,7 +119,8 @@ See `lib/multitab/README.md` for details.
 - Write‑ahead log: Changes that were not checkpointed yet are applied when the database is opened. If the log contradicts the database file, only the log is deleted and a notice is shown. `lib/duckdb.worker.ts` empties the log after every checkpoint, which DuckDB‑WASM does not do itself.
 - UI feedback: `lib/durableOperations.registerWriteCallbacks` drives a global “saving” indicator and commit success timestamps. Recovery messages are logged to the console.
 - Recovery: On startup, `checkDatabaseRecovery()` infers restored sessions and notifies the user (e.g., “Session restored with N tables”).
-- Session utilities: `hooks/usePersistence` exposes `loadSession`, `checkSessionExists`, `deleteSession`, and size formatting.
+- Eviction: Browsers may delete the data of a site when the disk is full. The app asks them not to as soon as there are tables (`lib/persistentStorage.ts`); the settings show the answer.
+- Backup: `lib/backup.ts` adds saved queries, charts and query tabs to the database before downloading it. Importing the file restores them.
 - Planned hardening: staged non-destructive recovery with explicit user-confirmed wipe fallback is tracked in `docs/IMPLEMENTATION_PLAN.md` (`H04`).
 
 ## Data Import
@@ -127,8 +128,9 @@ See `lib/multitab/README.md` for details.
 - Sources: Files, URLs, pasted text, sample data and DuckDB databases, all through `lib/dataImport.ts`. `hooks/useDataImport.ts` queues them, so one source is imported at a time.
 - File registration: The leader tab registers file handles with DuckDB (BROWSER_FILEREADER); client tabs hand their `File` to it. A file is registered only while it is read, under a unique name, because DuckDB‑WASM matches registered names by prefix.
 - Remote files: Downloaded by the browser with `fetch`, without credentials or referrer, then imported like local ones.
-- Ingestion: `CREATE TABLE ... AS SELECT * FROM read_*('<name>')` with format‑specific readers. Databases are attached read‑only and their tables and views copied.
-- Schema control: The type overrides chosen in the optional review are applied with `TRY_CAST`, with post‑import warnings about values that became NULL.
+- Ingestion: `CREATE TABLE ... AS SELECT ... FROM read_*('<name>')` with format‑specific readers. `lib/importPlan.ts` chooses the types, and `lib/excelFile.ts` the tables of a workbook. Databases are attached read‑only and their tables and views copied.
+- Schema control: An import can be adjusted before or after it ran, as long as the page has the file: how it is read, and the name, type and selection of columns. Values that do not fit a chosen type become NULL, with a warning.
+- Several files: Tables with the same columns can be combined. The comment of the result and its column `source_file` allow to replace the rows of a file or to add one later (`lib/combineTables.ts`).
 - Limits and guards: 4GB browser WASM memory constraints; JSON reads use `maximum_object_size = 104857600` (100MB) to handle larger objects.
 - Provenance: Imported tables carry their source as a comment (`COMMENT ON TABLE`), so importing the same source again replaces its table and nothing else. The query of a URL can contain secrets and is only kept as a fingerprint.
 - Queries are stored via Dexie (`lib/queryStore.ts`).

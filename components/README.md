@@ -14,23 +14,28 @@ graph TD
     RootLayout --> DuckDBProvider
     DuckDBProvider -->|db| TabbedWorkbench
     TabbedWorkbench --> FileUploader
-    FileUploader --> SchemaPreviewInline
+    FileUploader --> ImportReviewPanel
     TabbedWorkbench --> FileDropOverlay
     TabbedWorkbench --> DataPreview
-    TabbedWorkbench --> TabbedSQLEditor
+    TabbedWorkbench --> QueryWorkspace
+    QueryWorkspace --> SchemaExplorer
+    QueryWorkspace --> SavedQueries
+    QueryWorkspace --> RecentQueries
+    QueryWorkspace --> TabbedSQLEditor
     TabbedSQLEditor --> SQLEditor
-    TabbedWorkbench --> EditorStatus
-    TabbedWorkbench --> ResultsPanel
+    QueryWorkspace --> EditorStatus
+    QueryWorkspace --> ResultsPanel
     ResultsPanel --> ResultsGrid
+    ResultsPanel --> RowDetails
+    ResultsPanel --> ColumnOverview
     ResultsPanel --> ExportButton
-    TabbedWorkbench --> ExplainPanel
     TabbedWorkbench --> Visualization
-    TabbedWorkbench --> CollapsibleSidebar
-    CollapsibleSidebar --> SchemaExplorer
-    CollapsibleSidebar --> SavedQueries
-    CollapsibleSidebar --> RecentQueries
+    TabbedWorkbench -.-> SearchDialog
     TabbedWorkbench -.-> SaveQueryDialog
+    TabbedWorkbench -.-> SaveTableDialog
+    TabbedWorkbench -.-> EditTableDialog
     TabbedWorkbench -.-> SettingsModal
+    TabbedWorkbench --> ConfirmDialog
     TabbedWorkbench --> Toaster
     TabbedWorkbench --> InstrumentPanel
     InstrumentPanel --> MemoryUsageBar
@@ -44,7 +49,7 @@ graph TD
   end
 
   DuckDBProvider -->|instantiate + open OPFS DB| DuckDBWorker[(WASM Worker)]
-  SavedQueries --> DexieDB[(IndexedDB: saved queries)]
+  SavedQueries --> DexieDB[(IndexedDB: queries, tabs, charts)]
   SaveQueryDialog --> DexieDB
   RecentQueries --> DexieDB
   Visualization -->|add or update chart| DexieDB
@@ -53,31 +58,38 @@ graph TD
 
 ## Key Components
 
-- `TabbedWorkbench`: Main UI orchestrator for import → query → results → chart; lazy-loads heavy children. Owns the state behind them: `useDataImport`, `useQueryRunner` and `useSchemaCatalog` from `hooks/`. The query page stays mounted while hidden, so undo history and results survive.
+- `TabbedWorkbench`: Main UI orchestrator for import → query → results → chart; lazy-loads heavy children. Owns the state behind them: `useDataImport`, `useQueryRunner`, `useQueryTabs` and `useSchemaCatalog` from `hooks/`. The query page stays mounted while hidden, so undo history and results survive.
+- `QueryWorkspace`: The query page. On large screens it fills the window, so that only the lists and results scroll.
+- `SearchDialog`: Ctrl+K. Finds tables, columns, open tabs, saved and recent queries, and the actions it is given. Ranking is in `lib/search.ts`.
 - `SQLEditor`: CodeMirror-based SQL editor with schema-aware autocomplete.
-- `ResultsPanel`: The results of one run. Lets the user pick a statement, copies rows, exports and charts them, and shows the error of a failed statement.
+- `ResultsPanel`: The results of one run. Lets the user pick a statement and look at its rows or columns, copies, saves, exports and charts them, and shows a plan as text and the error of a failed statement.
 - `ResultsGrid`: AG Grid with virtualization; imports its own theme CSS. Shows one result for its lifetime, so give it a new `key` for another one.
-- `ExplainPanel`: Runs EXPLAIN/EXPLAIN ANALYZE once for the statement it was opened with and renders the plan text. Closing it stops a statement that is still running.
+- `RowDetails`: All values of one row next to the grid, with long text and nested values in full.
+- `ColumnOverview`: What each column of a result contains: missing and different values, range, and distribution. DuckDB counts all rows (`lib/columnOverview.ts`), one column after the other.
+- `SaveTableDialog`: Keeps a result as a table or view.
+- `EditTableDialog`: Changes the names, types and columns of a table through `lib/editTable.ts`, and says beforehand what a conversion loses.
 - `Visualization`: Charts a table or a query. Profiles the source, suggests charts, runs the chart's SQL and draws its result. Settings apply immediately.
 - `Dashboard`: The saved charts, which can be arranged, resized, edited, removed and exported as one page. Suggests a set of charts for a table.
 - `DashboardCard`: One saved chart. Loads its data, and says what is missing when its table or columns are gone.
 - `PlotlyChart`: Draws a figure from `lib/plotlyTransform.ts` and follows the size of its container. Draws again only for a new `figure` object, so memoize it.
 - `ChartConfigSidebar`: Data source, columns and appearance of the chart. The fields come from `chartFields()` in `lib/chartQuery.ts`.
-- `FileUploader`: The import page: files, URLs, pasted text, sample data, and the list of imports.
+- `FileUploader`: The import page: files, URLs, pasted text, sample data, the list of imports, and the offer to combine files with the same columns.
 - `FileDropOverlay`: Accepts files dropped anywhere on the page.
 - `DataPreview`: The first rows of a table with its column types.
-- `SchemaPreviewInline`: Optional review of a file's column types before importing it. Shows a live sample with `TRY_CAST` applied to modified columns.
-- `SchemaExplorer`: Searchable tables and columns; clicking a name inserts it at the cursor, and each table has a menu to query, summarize, chart or delete it.
+- `ImportReviewPanel`: How a file is read, before it is imported or to import it again: separator, header, number format, and the name, type and selection of columns. Shows a live sample next to the original values.
+- `SchemaExplorer`: Searchable tables and columns; clicking a name inserts it at the cursor, and each table has a menu with all that can be done with it (`TableActions`).
 - `SavedQueries`, `RecentQueries`: Saved queries and history (Dexie/IndexedDB). Opening one never overwrites a query tab.
-- `SaveQueryDialog`: Names and saves the current SQL.
-- `EditorStatus`: Running time of a query, or whether the editor's text is saved.
+- `SaveQueryDialog`: Names and saves the current SQL. A query that is saved already is updated without it.
+- `EditorStatus`: Running time of a query, and problems with the database. The status bar says whether everything is saved.
+- `ConfirmDialog`: Asks the questions raised with `confirmAction()` from `lib/confirm.ts`. Use it for what cannot be undone, and a toast with `Undo` for the rest.
 - `Toaster`: Renders notifications raised with `toast()` from `lib/toast.ts`.
-- `SettingsModal`: Theme, OPFS visibility, downloads, and data management.
-- `InstrumentPanel`: Fixed bottom status bar showing OPFS/DB status, lock ownership/controls (multi‑tab), saving state, last commit time, theme toggle, and a memory tooltip (via `MemoryUsageBar`).
+- `ErrorBoundary`: Keeps a failing part of the page from taking the rest along.
+- `SettingsModal`: Theme, chart settings, state of the storage, backup, and deleting data.
+- `InstrumentPanel`: The status bar of large screens: where the data is stored, whether it is saved, memory use, and taking the database over from another window.
 - `MemoryUsageBar`: Displays memory usage and environment details; used within `InstrumentPanel`.
-- `ExportButton`: Exports the full result of a query to CSV, Parquet or JSON.
-- `CollapsibleSidebar`: Reusable collapsible wrapper for side panels.
-- `TabbedSQLEditor`: Manages multiple SQL editor tabs, allowing users to switch between and manage different queries. Saves tabs to IndexedDB 300ms after the last edit, writes pending edits immediately when the page is hidden or unloaded (with a synchronous `localStorage` backup in case a reload cuts the IndexedDB write off), and reports pending saves through `onSavingChange`.
+- `ExportButton`: Exports the full result of a query to CSV, Excel, Parquet or JSON.
+- `SidebarSection`: A part of the sidebar that can be folded.
+- `TabbedSQLEditor`: The query tabs and their editors, whose height can be dragged. `hooks/useQueryTabs.ts` holds the tabs and saves them 300ms after the last edit, or at once when the page is hidden (`lib/editorStore.ts`).
 - `ChartExportButton`: Saves the chart as PNG, SVG or a web page, and its data as CSV or JSON.
 - `ChartTypeSelector`: Switches the chart type, keeping the chosen columns that still fit.
 
@@ -86,9 +98,11 @@ graph TD
 
 Reusable, focused building blocks located in `components/ui/`:
 
-- `Button`, `Dialog`, `DropdownMenu`, `Tabs`
-- `Collapsible`, `ScrollArea`, `Separator`
-- `Label`, `Switch`
+- `Button`, `Command`, `Dialog`, `DropdownMenu`, `Tabs`
+- `Collapsible`, `ScrollArea`, `Separator`, `Table`
+- `Input`, `Label`, `Select`, `Switch`
+
+`Dialog` gives the focus back to what had it before, also when it was opened from code or a menu.
 
 ## CSS & Loading
 
@@ -125,14 +139,15 @@ Reusable, focused building blocks located in `components/ui/`:
 
 ## UX Notes
 
-- `TabbedWorkbench` hides the table Data Preview while column types are being reviewed to avoid split attention and layout shifts.
+- `TabbedWorkbench` hides the table Data Preview while a file is being reviewed to avoid split attention and layout shifts.
+- Say what happens in the user's words. "OPFS", "lock" and "leader" belong into the technical details of the settings.
 
 ## SQLEditor
 
 Location: `components/SQLEditor.tsx` (client component)
 
 - Parents control it through `SQLEditorHandle`: the text to run (everything, the selection or the statement at the cursor), inserting names, formatting and focus.
-- `TabbedSQLEditor` keeps the query tabs. To show a query, set its `queryToOpen`: it waits for the saved tabs and overwrites none of them.
+- `useQueryTabs` keeps the query tabs. To show a query, call its `open`: it overwrites nothing, also while the saved tabs are still loading.
 - Autocomplete: `editor/duckdbLanguage.ts` offers keywords, the running build's functions, tables and columns. Columns are suggested before the `FROM` clause is written.
 - Change handling: Passes every CodeMirror change straight to `onChange`. Do not add a second, delayed `onChange` call: it lands after newer keystrokes and rewinds the editor.
 - Shortcuts call `onRun` and `onSave`; `TabbedWorkbench` repeats them for the rest of the query page.
