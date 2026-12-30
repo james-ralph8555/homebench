@@ -67,14 +67,18 @@ export function commonName(names: readonly string[]): string {
   return first.slice(0, shared).join('_') || 'combined';
 }
 
-/** Tables among those imported just now that belong together, or that belong to a table imported earlier. */
+const isCombined = ({ comment }: CatalogTable) => comment === COMBINED_COMMENT;
+
+/**
+ * Tables among those imported just now that belong together, or that belong to one from before.
+ * A combined table is always one to add to, also right after it was made.
+ */
 export async function findCombination(importedNames: readonly string[], tables: readonly CatalogTable[]): Promise<Combination | null> {
-  const isRegular = ({ kind }: CatalogTable) => kind === 'table';
-  const imported = tables.filter((table) => isRegular(table) && importedNames.includes(table.name))
-    .sort((a, b) => b.columns.length - a.columns.length);
-  const earlier = tables.filter((table) => isRegular(table) && !importedNames.includes(table.name)
-    && (table.comment === COMBINED_COMMENT || table.comment?.startsWith(IMPORT_COMMENT)))
-    .sort((a, b) => Number(b.comment === COMBINED_COMMENT) - Number(a.comment === COMBINED_COMMENT));
+  const regular = tables.filter(({ kind }) => kind === 'table');
+  const isNew = (table: CatalogTable) => importedNames.includes(table.name) && !isCombined(table);
+  const imported = regular.filter(isNew).sort((a, b) => b.columns.length - a.columns.length);
+  const earlier = regular.filter((table) => !isNew(table) && (isCombined(table) || table.comment?.startsWith(IMPORT_COMMENT)))
+    .sort((a, b) => Number(isCombined(b)) - Number(isCombined(a)));
 
   for (const widest of imported) {
     const alike = [...imported, ...earlier].filter((table) => haveSameColumns(table, widest));
@@ -117,5 +121,5 @@ ${[...kept, ...parts.map(select)].join('\nUNION ALL BY NAME\n')}
 }
 
 export async function combineTables(combination: Combination, name: string): Promise<void> {
-  await executeScript(combineSql(combination, name), { signal: new AbortController().signal, onResult: () => {} });
+  await executeScript(combineSql(combination, name));
 }

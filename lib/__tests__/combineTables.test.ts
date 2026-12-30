@@ -47,6 +47,8 @@ describe('combining tables', () => {
     create('sales_mar', 'SELECT 3 AS id, 0.5::DOUBLE AS amount');
     const later = (await findCombination(['sales_mar'], catalog()))!;
     expect(summary(later)).toEqual([['sales_mar'], 'sales', 'sales']);
+    // Right after combining, the new table is in the list of imports as well
+    expect(summary(await findCombination(['sales', 'sales_mar'], catalog()))).toEqual(summary(later));
     combine(later);
     create('sales_feb', 'SELECT 2 AS id, 25 AS amount');
     combine((await findCombination(['sales_feb'], catalog()))!);
