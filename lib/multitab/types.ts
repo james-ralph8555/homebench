@@ -16,7 +16,8 @@ export type SqlRequest =
   | { id: string; type: 'sql'; sql: string; args?: any[]; mode: 'ro'|'rw'; fmt?: 'arrow'|'json'; chunkRows?: number }
   | { id: string; type: 'script'; statements: readonly string[]; mode: 'ro'|'rw' } // statements on one connection
   | { id: string; type: 'register_file'; name: string; file: File } // make a local file readable to queries
-  | { id: string; type: 'drop_file'; name: string } // release it again
+  | { id: string; type: 'read_file'; name: string } // get a file that a query wrote
+  | { id: string; type: 'drop_file'; name: string } // release either
   | { id: string; type: 'cancel' };
 
 /**
@@ -35,6 +36,7 @@ export type SqlResponse =
   | { id: string; ok: true; meta?: any }
   | { id: string; ok: true; chunk?: ArrayBuffer }       // Arrow chunk
   | { id: string; ok: true; statement?: StatementPayload } // finished script statement
+  | { id: string; ok: true; file?: Blob }               // contents of a file
   | { id: string; ok: true; rows?: any[]; done?: true } // JSON chunk or done
   | { id: string; ok: false; error: string };
 

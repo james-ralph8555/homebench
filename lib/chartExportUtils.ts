@@ -5,6 +5,7 @@ import { cellValue, namedColumns, toDelimited, type NamedColumn } from './arrowV
 import { chartAggregates, measureLabel, type ChartConfig } from './chartQuery';
 import { loadPlotly } from './plotly';
 import { CHART_THEMES, type ChartFigure } from './plotlyTransform';
+import { saveBlob, saveUrl } from './saveFile';
 
 export type ChartExportFormat = 'png' | 'svg' | 'html' | 'csv' | 'json';
 
@@ -30,21 +31,21 @@ export async function exportChart(chart: ExportedChart, format: ChartExportForma
         { data: chart.figure.data, layout: { ...chart.figure.layout, ...size, autosize: false } },
         { ...size, format, scale: 2 }
       );
-      download(url, fileName);
+      saveUrl(url, fileName);
       break;
     }
     case 'html':
-      downloadText(await chartPage(chart), fileName, 'text/html');
+      saveBlob(new Blob([await chartPage(chart)], { type: 'text/html' }), fileName);
       break;
     case 'csv':
-      downloadText(toDelimited(chartedData(chart), ','), fileName, 'text/csv');
+      saveBlob(new Blob([toDelimited(chartedData(chart), ',')], { type: 'text/csv' }), fileName);
       break;
     case 'json': {
       const columns = chartedData(chart);
       const rows = Array.from({ length: chart.table.numRows }, (_, row) =>
         Object.fromEntries(columns.map(({ name, vector }) => [name, cellValue(vector, row)]))
       );
-      downloadText(JSON.stringify(rows, null, 2), fileName, 'application/json');
+      saveBlob(new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' }), fileName);
       break;
     }
   }
@@ -107,19 +108,4 @@ async function chartPage(chart: ExportedChart): Promise<string> {
 </body>
 </html>
 `;
-}
-
-function downloadText(content: string, fileName: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  download(url, fileName);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function download(url: string, fileName: string): void {
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
 }

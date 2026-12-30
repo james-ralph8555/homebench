@@ -405,7 +405,18 @@ export async function registerFile(name: string, file: File): Promise<void> {
 }
 
 /**
- * Release a registered file
+ * Get a file that a query wrote, for example with COPY
+ */
+export async function readFile(name: string): Promise<Blob> {
+  if (!db) {
+    throw new Error('Leader DuckDB not initialized');
+  }
+  // The worker sends a copy, which is never in shared memory
+  return new Blob([(await db.copyFileToBuffer(name)) as Uint8Array<ArrayBuffer>]);
+}
+
+/**
+ * Release a registered or written file
  */
 export async function dropFile(name: string): Promise<void> {
   await db?.dropFile(name);
@@ -460,6 +471,8 @@ export async function handleBroadcastQuery(queryData: any, channel: BroadcastCha
         await handleBroadcastScript(request, channel);
       } else if (request.type === 'register_file') {
         await registerFile(request.name, request.file);
+      } else if (request.type === 'read_file') {
+        channel.postMessage({ type: 'query_response', id: request.id, ok: true, file: await readFile(request.name) });
       } else {
         await dropFile(request.name);
       }

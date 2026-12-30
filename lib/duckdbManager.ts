@@ -29,12 +29,14 @@ import {
   executeScript as executeClientScript,
   getClientState,
   queryStream,
+  readFile as readClientFile,
   registerFile as registerClientFile,
 } from './multitab/client';
 import {
   dropFile as dropLeaderFile,
   executeScript as executeLeaderScript,
   getLeaderStats,
+  readFile as readLeaderFile,
   registerFile as registerLeaderFile,
   setLeaderDatabase,
   stopWork,
@@ -559,7 +561,13 @@ export class DuckDBManager {
     return db ? registerLeaderFile(name, file) : registerClientFile(name, file);
   }
 
-  /** Undo `registerFile`, which releases the file. */
+  /** Get a file that a query wrote, for example with `COPY`. Works in every tab. */
+  public async readFile(name: string): Promise<Blob> {
+    const { db } = await this.getDatabaseState();
+    return db ? readLeaderFile(name) : readClientFile(name);
+  }
+
+  /** Release a file that was registered, or written by a query. */
   public async dropFile(name: string): Promise<void> {
     const { db } = await this.getDatabaseState();
     return db ? dropLeaderFile(name) : dropClientFile(name);

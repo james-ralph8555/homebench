@@ -19,7 +19,7 @@ Single‑leader multi‑tab coordination for DuckDB‑WASM. The leader tab owns 
 - Chunking: Arrow buffers chunked up to `maxChunkSize` (2MB default). JSON paginated with `LIMIT/OFFSET` (`defaultChunkRows` = 20k).
 - Writes: Serialized via `writeMutex` on the leader. UI writes should use `durableOperations.executeDurableWrite` which performs connection health checks, attempts recovery for write‑mode corruption, `CHECKPOINT`s after writes, and retries transient lock errors.
 - Scripts: A `script` request runs its statements on one leader connection, so temp tables and transactions carry over. The leader answers with one Arrow IPC payload per statement (`StatementPayload`) as each finishes.
-- Files: `register_file` hands a `File` picked in a client tab to the leader, which registers it with DuckDB; `drop_file` releases it. Only the reference is sent, not the contents.
+- Files: `register_file` hands a `File` picked in a client tab to the leader, which registers it with DuckDB. `read_file` gets a file that a query wrote, such as `COPY ... TO`, as a `Blob`. `drop_file` releases either. Browsers pass on references to files, not their contents.
 - Cancellation: `cancel` interrupts a running script on the leader, or takes it out of the queue for writes, also over the broadcast transport. The client waits for the leader's answer, which reports what still finished. Single queries sent over it run to completion.
 
 ```mermaid
@@ -59,9 +59,10 @@ sequenceDiagram
   - `sql`: `{ id, sql, args?, mode: 'ro'|'rw', fmt?: 'arrow'|'json', chunkRows? }`
   - `script`: `{ id, statements, mode: 'ro'|'rw' }`
   - `register_file`: `{ id, name, file }`
+  - `read_file`: `{ id, name }`
   - `drop_file`: `{ id, name }`
   - `cancel`: `{ id }`
-- SqlResponse: `{ id, ok: boolean, chunk? (Arrow), rows? (JSON), done?, error? }`
+- SqlResponse: `{ id, ok: boolean, chunk? (Arrow), rows? (JSON), statement?, file?, done?, error? }`
 - Control: `hb`, `connect`, `connect_ack`, `query`, `query_response`, `leader_changed`, `handoff_request { from }`, `handoff_ready { to }`
 
 ## Public Entry Points
@@ -78,7 +79,7 @@ sequenceDiagram
   - `executeQueryJson(sql, args?, mode?)`: Returns JSON rows.
   - `queryStream({ sql, args?, fmt?, chunkRows?, onArrowChunk?, onJsonChunk? })`.
   - `executeScript(statements, { mode, signal, onResult })`: Aborting `signal` cancels on the leader.
-  - `registerFile(name, file)` / `dropFile(name)`.
+  - `registerFile(name, file)` / `readFile(name)` / `dropFile(name)`.
   - `cancelQuery(id)` / `cancelAllQueries()` / `failInflightQueries(error)`.
   - `getClientState()` / `forceReconnect()`.
 

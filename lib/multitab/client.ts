@@ -132,6 +132,9 @@ function setupPortHandling(): void {
         } else if ('statement' in response && response.statement) {
           // Finished script statement
           pendingQuery.onChunk?.(response.statement);
+        } else if ('file' in response && response.file) {
+          // Contents of a file
+          pendingQuery.onChunk?.(response.file);
         } else if ('done' in response && response.done) {
           // Query completion
           pendingQuery.resolve(null);
@@ -280,7 +283,16 @@ export function registerFile(name: string, file: File): Promise<void> {
 }
 
 /**
- * Let the leader release a registered file
+ * Get a file that a query wrote from the leader
+ */
+export async function readFile(name: string): Promise<Blob> {
+  const files: Blob[] = [];
+  await sendRequest({ id: crypto.randomUUID(), type: 'read_file', name }, (file: Blob) => files.push(file));
+  return files[0];
+}
+
+/**
+ * Let the leader release a file
  */
 export function dropFile(name: string): Promise<void> {
   return sendRequest({ id: crypto.randomUUID(), type: 'drop_file', name });

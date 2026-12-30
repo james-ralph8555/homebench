@@ -60,7 +60,6 @@ Requires WebAssembly and modern JavaScript features. The modernization roadmap t
 - Remote data: Requires appropriate CORS headers.
 - DB connections: Direct server DB connections are not supported in-browser.
 - Threading: Single‑threaded wherever OPFS is available, because threads cannot share its file handles.
-- Client tabs: Exporting query results and downloading the database require the leader tab (direct DB handle).
 
 ## WebAssembly + Next.js Config
 

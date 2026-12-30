@@ -18,7 +18,8 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 - `explain.ts`: Runs EXPLAIN/EXPLAIN ANALYZE and extracts the plan text.
 - `opfsUtils.ts`: OPFS helpers (file size, download DB, wipe/list OPFS) and constants (`DB_FILE_NAME`, `DB_VFS_PATH`).
 - `persistence.ts`: Session save/load/exists/delete helpers (checkpoint + flush semantics).
-- `exportUtils.ts`: Export SELECT results to CSV/Parquet/JSON via `COPY (...) TO`; download full `.duckdb` snapshot via `VACUUM INTO`.
+- `exportUtils.ts`: Saves the full result of a query as CSV, Parquet or JSON via `COPY (...) TO`, from any tab.
+- `saveFile.ts`: Hands a file to the browser's downloads.
 - `chartQuery.ts`: What each chart type needs, suggestions for a set of columns, and the SQL behind a chart. No imports from the engine, so it is easy to test.
 - `chartData.ts`: Profiles the columns of a chart source.
 - `plotlyTransform.ts`: Turns the result of a chart query into a Plotly figure.
@@ -201,17 +202,17 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
   - `getDatabaseState() | getDatabase()`: Direct DB only when leader.
   - `executeQuery(sql, args?, mode?)`: Unified read/write; clients proxy to leader.
   - `executeStreamingQuery({ sql, args?, fmt?, chunkRows?, onArrowChunk?, onJsonChunk? })`.
-  - `registerFile(name, file)` / `dropFile(name)`: Make a file readable to queries and release it. Prefer `withDataFile`.
+  - `registerFile(name, file)` / `readFile(name)` / `dropFile(name)`: Make a file readable to queries, get one that a query wrote, and release either. Prefer `withDataFile` for reading.
   - `getMultiTabStatus()`: Role, connections, liveness, and stats.
   - `requestLeadership()`: Take Control from the tab that owns the database; resolves once this tab's database is open.
   - `reset()`: Cleanup multi‑tab and close DB (used by OPFS wipe).
 
 - `opfsUtils`
-  - `downloadSavedSessionAsDuckDB()`, `getDatabaseFileSize()`, `listOpfsFiles()`, `wipeOpfsData()`.
+  - `downloadSavedSessionAsDuckDB()`, `getDatabaseFileSize()`, `listOpfsFiles()`: Work in every tab.
+  - `wipeOpfsData()`.
 
 - `exportUtils`
-  - `exportQueryAsFile(db, sql, fileName, 'CSV'|'PARQUET'|'JSON')`: Statements that only read, including `SUMMARIZE` and `DESCRIBE`.
-  - `downloadDatabaseFile(db)`: Snapshot full DB (`VACUUM INTO`).
+  - `exportQueryAsFile(sql, fileName, 'CSV'|'PARQUET'|'JSON')`: Statements that only read, including `SUMMARIZE` and `DESCRIBE`.
   - `suggestFileName(query, format)`.
 
 - `chartData` / `chartQuery` / `plotlyTransform` / `chartExportUtils`

@@ -112,43 +112,6 @@ export interface DatabaseState {
 }
 
 // =============================================================================
-// EXPORT TYPES
-// =============================================================================
-
-/**
- * Supported export formats
- */
-export type ExportFormat = 'CSV' | 'PARQUET' | 'JSON' | 'DUCKDB';
-
-/**
- * Buffer types for file data
- */
-export type ExportBuffer = ArrayBuffer | Uint8Array;
-
-/**
- * Result of an export operation
- */
-export interface ExportResult {
-  readonly success: boolean;
-  readonly data?: ExportBuffer;
-  readonly fileName?: string;
-  readonly fileSize?: number;
-  readonly format: ExportFormat;
-  readonly error?: DatabaseError | string;
-  readonly duration: number;
-}
-
-/**
- * Options for export operations
- */
-export interface ExportOptions {
-  readonly format: ExportFormat;
-  readonly fileName?: string;
-  readonly includeHeaders?: boolean;
-  readonly compression?: boolean;
-}
-
-// =============================================================================
 // INITIALIZATION AND PROGRESS TYPES
 // =============================================================================
 

@@ -1,85 +1,72 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { exportQueryAsFile, downloadDatabaseFile, suggestFileName } from '../exportUtils';
+// @vitest-environment node
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openTestDatabase, type TestDatabase } from '../../test/duckdb';
+import { exportQueryAsFile, suggestFileName } from '../exportUtils';
 
-describe('exportUtils: suggestFileName', () => {
-  it('derives table name when present', () => {
-    const name = suggestFileName('SELECT * FROM "MyTable" WHERE id=1', 'CSV');
-    expect(name.toLowerCase()).toContain('mytable');
-    expect(name.endsWith('.csv')).toBe(true);
-  });
+let database: TestDatabase;
+const directory = mkdtempSync(join(tmpdir(), 'homebench-export-'));
+const saved = new Map<string, Blob>();
+const released: string[] = [];
 
-  it('falls back to query_result when table missing', () => {
-    const name = suggestFileName('SELECT 1', 'JSON');
-    expect(name).toMatch(/query_result_.*\.json$/);
-  });
+// The app reaches DuckDB through a browser worker, which writes files in memory.
+// Here it runs in-process and writes them to the disk.
+vi.mock('../duckdbManager', () => ({
+  DuckDBManager: {
+    getInstance: () => ({
+      executeQuery: async (sql: string) => database.query(sql.replace("TO 'export_", `TO '${directory}/export_`)),
+      readFile: async (name: string) => new Blob([readFileSync(join(directory, name))]),
+      dropFile: async (name: string) => { released.push(name); },
+    }),
+  },
+}));
+vi.mock('../saveFile', () => ({ saveBlob: (blob: Blob, fileName: string) => saved.set(fileName, blob) }));
 
-  it('handles Parquet format correctly', () => {
-    const name = suggestFileName('SELECT * FROM products', 'PARQUET');
-    expect(name.toLowerCase()).toContain('products');
-    expect(name.endsWith('.parquet')).toBe(true);
+beforeAll(async () => {
+  database = await openTestDatabase();
+  database.query("CREATE TABLE t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) v(id, name)");
+});
+afterAll(() => rmSync(directory, { recursive: true }));
+beforeEach(() => {
+  saved.clear();
+  released.length = 0;
+});
+
+describe('suggestFileName', () => {
+  it('names the file after the table, if there is one', () => {
+    expect(suggestFileName('SELECT * FROM "MyTable" WHERE id=1', 'CSV')).toMatch(/^MyTable_.*\.csv$/);
+    expect(suggestFileName('SELECT 1', 'JSON')).toMatch(/^query_result_.*\.json$/);
   });
 });
 
-describe('exportUtils: exportQueryAsFile', () => {
-  const makeDb = () => {
-    const executed: any[] = [];
-    const conn = {
-      query: vi.fn(async (sql: string) => { executed.push(sql); return {}; }),
-      close: vi.fn(async () => {}),
-    } as any;
-    const db = {
-      connect: vi.fn(async () => conn),
-      copyFileToBuffer: vi.fn(async (_name: string) => new Uint8Array([1,2,3])),
-      dropFile: vi.fn(async (_name: string) => {}),
-    } as any;
-    return { db, conn, executed };
+describe('exportQueryAsFile', () => {
+  const exported = async (query: string, format: 'CSV' | 'JSON') => {
+    await exportQueryAsFile(query, 'out', format);
+    return (await saved.get('out')!.text()).trim();
   };
 
-  it('throws on non-SELECT queries', async () => {
-    const { db } = makeDb();
-    await expect(exportQueryAsFile(db, 'CREATE TABLE t(a int);', 'x.csv', 'CSV')).rejects.toThrow(
-      'Cannot export results of CREATE/INSERT/UPDATE/DELETE statements.'
-    );
+  it('exports queries that end in a comment, mention writes or describe a table', async () => {
+    expect(await exported("SELECT id, 'update t' AS action FROM t ORDER BY id -- why", 'CSV')).toBe('id,action\n1,update t\n2,update t');
+    expect(await exported('SUMMARIZE t;', 'CSV')).toMatch(/^column_name,column_type,/);
   });
 
-  it('wraps SELECT in COPY for CSV/JSON/PARQUET', async () => {
-    const { db, executed } = makeDb();
-    await exportQueryAsFile(db, 'SELECT 1;', 'x.csv', 'CSV');
-    expect(executed[0].toUpperCase()).toMatch(/^COPY \(.*\(\s*SELECT 1\s*\)\) TO/);
-    expect(executed[0].toUpperCase()).toContain('FORMAT CSV');
-
-    executed.length = 0;
-    await exportQueryAsFile(db, 'SELECT 1', 'x.json', 'JSON');
-    expect(executed[0].toUpperCase()).toContain('FORMAT JSON');
-    expect(executed[0].toUpperCase()).toContain('ARRAY TRUE');
-
-    executed.length = 0;
-    await exportQueryAsFile(db, 'SELECT 1', 'x.parquet', 'PARQUET');
-    expect(executed[0].toUpperCase()).toContain('FORMAT PARQUET');
+  it('keeps both of two columns with the same name', async () => {
+    expect(JSON.parse(await exported('SELECT 1 AS id, 2 AS id', 'JSON'))).toEqual([{ id: 1, id_1: 2 }]);
   });
 
-  it('exports queries that mention writes, end in a comment or describe a table', async () => {
-    const { db, executed } = makeDb();
-    await exportQueryAsFile(db, "SELECT 'update t' AS action -- why", 'x.csv', 'CSV');
-    // The parenthesis must not end up inside the comment
-    expect(executed[0]).toMatch(/-- why\n\)/);
-    await exportQueryAsFile(db, 'SUMMARIZE t', 'x.csv', 'CSV');
-    expect(executed[1]).toMatch(/COPY \(\s*SELECT \* FROM \(\s*SUMMARIZE t/);
+  it('writes Parquet files DuckDB can read', async () => {
+    await exportQueryAsFile('SELECT * FROM t', 'out', 'PARQUET');
+    database.db.registerFileBuffer('copy.parquet', new Uint8Array(await saved.get('out')!.arrayBuffer()));
+    expect(database.query("SELECT sum(id)::INTEGER AS total FROM 'copy.parquet'").toArray()[0].total).toBe(3);
+  });
+
+  it('refuses statements that change data, and releases the file of a query that fails', async () => {
+    await expect(exportQueryAsFile('CREATE TABLE u(a int);', 'out', 'CSV')).rejects.toThrow('Cannot export results of CREATE');
+    expect(released).toEqual([]);
+    await expect(exportQueryAsFile('SELECT missing FROM t', 'out', 'CSV')).rejects.toThrow('missing');
+    expect(released).toHaveLength(1);
+    expect(saved.size).toBe(0);
   });
 });
-
-describe('exportUtils: downloadDatabaseFile', () => {
-  it('runs VACUUM INTO and downloads buffer', async () => {
-    const conn = { query: vi.fn(async (_: string) => {}), close: vi.fn(async () => {}) } as any;
-    const db = {
-      connect: vi.fn(async () => conn),
-      copyFileToBuffer: vi.fn(async (_name: string) => new Uint8Array([1,2,3])),
-      dropFile: vi.fn(async (_name: string) => {}),
-    } as any;
-    await downloadDatabaseFile(db);
-    expect(conn.query).toHaveBeenCalledWith(expect.stringMatching(/VACUUM INTO 'download_export_/));
-    expect(db.copyFileToBuffer).toHaveBeenCalled();
-    expect(db.dropFile).toHaveBeenCalled();
-  });
-});
-

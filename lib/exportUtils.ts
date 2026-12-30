@@ -1,160 +1,45 @@
-import { logger } from '@/lib/logger';
+/**
+ * Saves the result of a query as a file. DuckDB writes it in the tab that has the
+ * database, which hands it to the tab that asked for it.
+ */
+
+import { DuckDBManager } from './duckdbManager';
+import { logger } from './logger';
+import { saveBlob } from './saveFile';
 import { asSubquery, isSubquery } from './sqlText';
-import type { 
-  ExportFormat as TypedExportFormat, 
-  ExportBuffer, 
-  ExportResult,
-  DuckDatabase,
-  DuckConnection
-} from './types';
-import { toErrorMessage } from './utils';
 
-export type ExportFormat = TypedExportFormat;
+export type ExportFormat = 'CSV' | 'PARQUET' | 'JSON';
 
-// Function to export a query result to a file
-export async function exportQueryAsFile(
-  db: DuckDatabase,
-  sqlQuery: string,
-  fileName: string,
-  format: ExportFormat
-): Promise<void> {
-  const connection = await db.connect();
+const FORMATS: Record<ExportFormat, { copyOptions: string; mimeType: string }> = {
+  CSV: { copyOptions: 'FORMAT CSV, HEADER', mimeType: 'text/csv' },
+  PARQUET: { copyOptions: 'FORMAT PARQUET', mimeType: 'application/vnd.apache.parquet' },
+  JSON: { copyOptions: 'FORMAT JSON, ARRAY true', mimeType: 'application/json' },
+};
+
+/** Save all rows of a query. Works in every tab. */
+export async function exportQueryAsFile(query: string, fileName: string, format: ExportFormat): Promise<void> {
+  const sql = query.trim().replace(/;+$/, '');
+  if (!isSubquery(sql)) {
+    throw new Error('Cannot export results of CREATE/INSERT/UPDATE/DELETE statements. Use SELECT queries to export data.');
+  }
+
+  const { copyOptions, mimeType } = FORMATS[format];
+  const manager = DuckDBManager.getInstance();
+  const temporaryName = `export_${crypto.randomUUID()}.${format.toLowerCase()}`;
   try {
-    // Generate a unique temporary filename
-    const tempFileName = `export_${Date.now()}.${format.toLowerCase()}`;
-    
-    // Remove trailing semicolon from sqlQuery to avoid syntax errors
-    const cleanQuery = sqlQuery.trim().replace(/;+$/, '');
-    
-    // Only queries can be wrapped in COPY() syntax
-    if (!isSubquery(cleanQuery)) {
-      throw new Error('Cannot export results of CREATE/INSERT/UPDATE/DELETE statements. Use SELECT queries to export data.');
-    }
-    
     // Selecting from the query tells repeated column names apart, which JSON needs,
     // and lets COPY accept statements like SUMMARIZE
-    const source = `(SELECT * FROM ${asSubquery(cleanQuery)})`;
-    let copyCommand = '';
-    switch (format) {
-      case 'CSV':
-        copyCommand = `COPY ${source} TO '${tempFileName}' (FORMAT CSV, HEADER);`;
-        break;
-      case 'PARQUET':
-        copyCommand = `COPY ${source} TO '${tempFileName}' (FORMAT PARQUET);`;
-        break;
-      case 'JSON':
-        copyCommand = `COPY ${source} TO '${tempFileName}' (FORMAT JSON, ARRAY true);`;
-        break;
-    }
-    
-    try {
-      await connection.query(copyCommand);
-    } catch (queryError) {
-      logger.error('Failed to execute export query:', queryError);
-      throw new Error(`Export query failed: ${toErrorMessage(queryError)}`);
-    }
-    
-    // Get the file buffer from DuckDB's virtual filesystem
-    let buffer: ExportBuffer;
-    try {
-      buffer = await db.copyFileToBuffer(tempFileName);
-    } catch (bufferError) {
-      logger.error('Failed to retrieve export file buffer:', bufferError);
-      throw new Error(`Failed to retrieve exported ${format} file: ${toErrorMessage(bufferError)}`);
-    }
-    
-    // Validate buffer before proceeding
-    if (!buffer || buffer.byteLength === 0) {
-      throw new Error(`Export failed: Generated ${format} file is empty`);
-    }
-    
-    logger.debug(`Export buffer info: size=${buffer.byteLength} bytes, format=${format}`);
-    
-    // Trigger browser download with appropriate MIME type
-    const getMimeType = (format: ExportFormat) => {
-      switch (format) {
-        case 'CSV': return 'text/csv';
-        case 'JSON': return 'application/json';
-        case 'PARQUET': return 'application/octet-stream';
-        default: return 'application/octet-stream';
-      }
-    };
-
-    const blob = new Blob([buffer instanceof ArrayBuffer ? buffer : (buffer as any).buffer || buffer], { type: getMimeType(format) });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-
-    // Clean up the temporary file
-    try {
-      await db.dropFile(tempFileName);
-    } catch (cleanupError) {
-      // Log but don't fail the export for cleanup errors
-      logger.warn('Failed to clean up temporary export file:', tempFileName, cleanupError);
-    }
+    await manager.executeQuery(`COPY (SELECT * FROM ${asSubquery(sql)}) TO '${temporaryName}' (${copyOptions})`);
+    saveBlob(new Blob([await manager.readFile(temporaryName)], { type: mimeType }), fileName);
   } finally {
-    await connection.close();
+    await manager.dropFile(temporaryName).catch((error) => logger.warn(`Could not release ${temporaryName}:`, error));
   }
 }
 
-// Function to download the entire database as a .duckdb file
-export async function downloadDatabaseFile(db: DuckDatabase): Promise<void> {
-  const connection = await db.connect();
-  try {
-    // Generate a unique temporary filename to avoid conflicts
-    const timestamp = Date.now();
-    const randomId = Math.random().toString(36).substr(2, 9);
-    const tempDbFile = `download_export_${timestamp}_${randomId}.duckdb`;
-
-    // Ensure any existing temp file is cleaned up first
-    try {
-      await db.dropFile(tempDbFile);
-    } catch {}
-
-    // Use VACUUM INTO to produce a full database snapshot as a valid .duckdb file
-    await connection.query(`VACUUM INTO '${tempDbFile}';`);
-
-    // Get the database file as a buffer
-    const buffer = await db.copyFileToBuffer(tempDbFile);
-    
-    // Generate filename with timestamp
-    const fileTimestamp = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
-    const fileName = `homebench_database_${fileTimestamp}.duckdb`;
-    
-    // Trigger browser download
-    const blob = new Blob([buffer instanceof ArrayBuffer ? buffer : (buffer as any).buffer || buffer]);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    
-    // Clean up the temporary file
-    try {
-      await db.dropFile(tempDbFile);
-    } catch (e) {
-      logger.warn('Failed to clean up temporary file:', tempDbFile, e);
-    }
-  } finally {
-    await connection.close();
-  }
-}
-
-// Utility function to suggest filename based on query
+/** A file name after the first table of the query and the current time. */
 export function suggestFileName(query: string, format: ExportFormat): string {
-  // Extract table name from query if possible
   const tableMatch = query.match(/FROM\s+["`']?([^"`'\s]+)["`']?/i);
   const tableName = tableMatch ? tableMatch[1] : 'query_result';
-  
   const timestamp = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
-  const extension = format.toLowerCase();
-  return `${tableName}_${timestamp}.${extension}`;
+  return `${tableName}_${timestamp}.${format.toLowerCase()}`;
 }

@@ -1,3 +1,6 @@
+import { logger } from '@/lib/logger';
+import { saveBlob } from './saveFile';
+
 export const DB_FILE_NAME = 'homebench.db';
 export const DB_VFS_PATH = `opfs://${DB_FILE_NAME}`;
 
@@ -15,9 +18,7 @@ export async function getDatabaseFileSize(): Promise<number | null> {
   }
 }
 
-// Download database file
-import { logger } from '@/lib/logger';
-
+/** Save a copy of the database file. Every tab can read it, whichever one has the database open. */
 export async function downloadSavedSessionAsDuckDB(): Promise<void> {
   const { isOpfsSupported } = await import('./duckdbManager');
   if (!isOpfsSupported()) {
@@ -35,16 +36,7 @@ export async function downloadSavedSessionAsDuckDB(): Promise<void> {
 
     const fileTimestamp = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
     const downloadName = `homebench_session_${fileTimestamp}.duckdb`;
-
-    const url = URL.createObjectURL(file);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = downloadName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    
+    saveBlob(file, downloadName);
     logger.info(`Downloaded session database: ${downloadName} (${formatFileSize(file.size)})`);
   } catch (error: any) {
     if (error.name === 'NotFoundError') {

@@ -166,12 +166,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleDownloadSession = async () => {
-    // Check if this is a client tab - only leader can download session
-    if (multiTabStatus?.role === 'client') {
-      alert('Session download must be done from the original tab that has the database. Please switch to that tab to download the session.');
-      return;
-    }
-    
     try {
       setIsLoading(true);
       await downloadSavedSessionAsDuckDB();
@@ -457,17 +451,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-3">
               <Button
                 onClick={handleDownloadSession}
-                disabled={isLoading || !opfsInfo.fileExists || multiTabStatus?.role === 'client'}
+                disabled={isLoading || !opfsInfo.fileExists}
                 variant="secondary"
                 className="w-full justify-start h-auto whitespace-normal break-words text-left px-4 py-6"
               >
                 <div className="font-medium">Download Session Database</div>
-                <div className="text-sm opacity-75">
-                  {multiTabStatus?.role === 'client' 
-                    ? 'Only available from the original database tab' 
-                    : 'Export the complete .duckdb file'
-                  }
-                </div>
+                <div className="text-sm opacity-75">Export the complete .duckdb file</div>
               </Button>
 
               <Button
