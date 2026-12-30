@@ -204,7 +204,7 @@ For detailed technical specifications, see the individual component and library 
 
 ## Troubleshooting
 
-- Your saved data could not be opened: The browser did not let this tab open the saved database, so the tab works with an empty, temporary one. Nothing is lost. Close other HomeBench tabs and reload the page.
+- “Running in Degraded Mode”: The browser did not let this tab open the saved database, so the tab works with an empty, temporary one. Nothing is lost. Close other HomeBench tabs, then choose “Reopen Saved Data” in the banner.
 - Database write capability corrupted: Refresh the page and retry. If it persists, download the saved session under Settings, then use “Wipe OPFS Data” as a last resort and re-import your files.
 
 ## Development
@@ -219,13 +219,13 @@ homebench/
 ├── editor/             # CodeMirror language support and theme
 ├── hooks/              # State behind the workbench (queries, imports, schema)
 ├── lib/                # Engine + persistence (see lib/README.md)
-├── .docs_for_ai/       # AI assistant documentation
+├── infra/              # AWS hosting (CDK)
+├── docs/               # Implementation tracker
 └── README.md           # Project overview
 ```
 
 ## Additional Technical Resources
 
-- **AI Assistant Documentation**: `.docs_for_ai/` contains reference docs for DuckDB, DataFusion, and Apache Arrow
 - **Component Documentation**: Individual README files in `app/`, `components/`, and `lib/` directories  
 - **Implementation Status**: Detailed architecture and non-functional behavior specifications
 - **Testing Strategy**: Vitest configuration with jsdom environment and browser API polyfills

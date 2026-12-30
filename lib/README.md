@@ -30,7 +30,6 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 - `queryStore.ts`: Saved queries, history, and preferences (Dexie/IndexedDB).
 - `performanceUtils.ts`: Page sizes for the results grid, memory formatting, and query heuristics.
 - `toast.ts`: Raises notifications, which `components/Toaster.tsx` renders.
-- `autoSaver.ts`: Write detection, checkpoint/flush orchestration, batch writes.
 - `multiTabQuery.ts`: Convenience wrappers for read/stream; legacy write helper is deprecated.
 - `multitab/*`: Leader election and transport. See `multitab/README.md`.
 - `utils.ts`: `cn()` Tailwind class combiner, error messages, and wording of durations and row counts.
@@ -75,7 +74,7 @@ Tip: Prefer the `durableOperations` API from UI components. `DuckDBManager` hand
 ## Storage and Indexes
 
 - OPFS holds the persistent DuckDB database file (`opfs://homebench.db`).
-- IndexedDB stores saved queries (Dexie) and table metadata.
+- IndexedDB stores saved queries, query tabs and history (Dexie).
 
 ## Key Data Flows
 

@@ -94,7 +94,6 @@ sequenceDiagram
 ## Integration Guidance
 
 - Use `durableOperations` from UI: `executeReadQuery`, `executeScript`, `executeStreamingReadQuery`, `executeDurableWrite`.
-- `multiTabQuery.executeWriteQuery` is deprecated; use `executeDurableWrite` for retries + UI callbacks.
 - Components should not hold raw DB connections; the leader manages connections, clients proxy via the transport.
 
 ## Configuration

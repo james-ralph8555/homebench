@@ -6,14 +6,14 @@ HomeBench is a client-only Next.js application (App Router) that runs DuckDB ent
 
 - Frontend: Next.js (App Router) + TypeScript + TailwindCSS
 - Database: DuckDB‑WASM in a Web Worker (bundle selected at runtime)
-- Persistence: OPFS stores the DuckDB database; IndexedDB stores saved queries and table metadata
+- Persistence: OPFS stores the DuckDB database; IndexedDB stores saved queries, query tabs and history
 - Deployment: Static export + CDN; no server required
 
 ## Canonical Tracker
 
 Implementation progress is tracked in `docs/IMPLEMENTATION_PLAN.md`.
 
-- Compatibility and runtime hardening: `H01`-`H12`
+- Compatibility, runtime hardening and features: `H00` onwards
 - Lower-priority cleanup and polish: `L01`-`L07`
 
 ## System Diagram
@@ -29,19 +29,18 @@ flowchart LR
   O --> A
   A -->|"auto-save/restore"| C[OPFS\nhomebench.db]
   A -->|"saved queries"| D[IndexedDB\nDexie]
-  A -->|metadata| E[IndexedDB\nTable Metadata]
   A -->|"file handles"| F[(Browser File APIs)]
   F -->|"register/read*"| B
 
   classDef store fill:#f6f8fa,stroke:#c9d1d9,color:#24292f
-  class C,D,E store
+  class C,D store
 ```
 
 ## Non-Functional Requirements
 
 - Privacy-by-design: All processing happens in-browser; no server calls.
 - Serverless: Ships as static assets; no backend to deploy or operate.
-- Persistence: Session state saved to OPFS; queries/metadata saved to IndexedDB.
+- Persistence: Session state saved to OPFS; queries saved to IndexedDB.
 - Multi‑tab safety: Single‑leader tab owns DuckDB; clients proxy queries via the multi‑tab transport.
 - Performance: Virtualized grids, streamed results, and memory usage monitoring.
 - Visualization: Charts of tables and query results, aggregated inside DuckDB.
