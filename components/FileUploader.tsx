@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/Label';
 import { Switch } from '@/components/ui/Switch';
 import type { DataImport, ImportJob } from '@/hooks/useDataImport';
+import type { RestoredWorkspace } from '@/lib/backup';
 import { findCombination, SOURCE_COLUMN, type Combination } from '@/lib/combineTables';
 import { ACCEPTED_FILES, dataFormat } from '@/lib/dataFormats';
 import type { ImportedTable } from '@/lib/dataImport';
@@ -247,6 +248,7 @@ const ImportRow: React.FC<ImportRowProps> = ({ job, onPreview, onQuery, onVisual
         {job.status === 'error' && isAdjustable(job) && <Button size="sm" variant="outline" onClick={() => onAdjust()}>Change settings</Button>}
       </div>
     )}
+    {job.restored && <RestoredNotice label={job.label} restored={job.restored} />}
     {job.tables.map((table) => (
       <div key={table.name} className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Check className="h-4 w-4 shrink-0 text-green-600 dark:text-green-400" />
@@ -269,3 +271,14 @@ const ImportRow: React.FC<ImportRowProps> = ({ job, onPreview, onQuery, onVisual
     ))}
   </li>
 );
+
+const RestoredNotice: React.FC<{ label: string; restored: RestoredWorkspace }> = ({ label, restored: { queries, charts, tabs } }) => {
+  const counted = (count: number, one: string, many: string) => (count > 0 ? [`${count} ${count === 1 ? one : many}`] : []);
+  const parts = [...counted(queries, 'saved query', 'saved queries'), ...counted(charts, 'chart', 'charts'), ...counted(tabs.length, 'query tab', 'query tabs')];
+  return (
+    <div className="flex items-center gap-3">
+      <Check className="h-4 w-4 shrink-0 text-green-600 dark:text-green-400" />
+      <span><span className="font-medium">Restored {label}</span> <span className="text-xs text-muted-foreground">{parts.length > 0 ? `with ${parts.join(', ')}` : 'Its queries and charts were all here already'}</span></span>
+    </div>
+  );
+};

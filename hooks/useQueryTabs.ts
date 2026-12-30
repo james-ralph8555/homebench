@@ -25,6 +25,8 @@ export interface QueryTabs {
    * in the current tab if that is empty, otherwise in a new tab. Returns the tab's id.
    */
   open: (query: QueryToOpen) => string;
+  /** Add tabs with these queries behind the others, leaving out queries that are open already. */
+  addAll: (tabs: readonly Pick<QueryTab, 'label' | 'content' | 'savedQueryId'>[]) => void;
   /** Close a tab, unless it is the last one. Returns a function that brings it back. */
   close: (id: string, focusNext: boolean) => (() => void) | null;
 }
@@ -150,6 +152,18 @@ export function useQueryTabs(onSavingChange: (isPending: boolean) => void): Quer
     return current.id;
   }, [insert, patch, select]);
 
+  const addAll = useCallback((added: readonly Pick<QueryTab, 'label' | 'content' | 'savedQueryId'>[]) => {
+    change((previous) => {
+      const isOpen = (content: string) => previous.tabs.some((tab) => tab.content.trim() === content.trim());
+      const missing = added.filter(({ content }) => !isOpen(content)).map((tab) => ({ ...tab, id: crypto.randomUUID() }));
+      if (missing.length === 0) return previous;
+      // A single empty tab makes room for them
+      const [only] = previous.tabs;
+      const isUnused = previous.tabs.length === 1 && !only.content.trim();
+      return isUnused ? { tabs: missing, activeTabId: missing[0].id, focusTabId: null } : { ...previous, tabs: [...previous.tabs, ...missing] };
+    });
+  }, [change]);
+
   const close = useCallback((id: string, focusNext: boolean) => {
     const { tabs } = stateRef.current;
     const position = tabs.findIndex((tab) => tab.id === id);
@@ -177,6 +191,7 @@ export function useQueryTabs(onSavingChange: (isPending: boolean) => void): Quer
     update: patch,
     add: useCallback(() => void insert({ content: '' }), [insert]),
     open,
+    addAll,
     close,
   };
 }

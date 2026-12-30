@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RestoredWorkspace } from '@/lib/backup';
 import { combineTables, type Combination } from '@/lib/combineTables';
 import { dataFormat } from '@/lib/dataFormats';
 import {
@@ -31,6 +32,8 @@ export interface ImportJob {
   tables: ImportedTable[];
   /** Where the data can be read again, once it is there */
   origin?: ImportSource;
+  /** What a backup contained besides tables */
+  restored?: RestoredWorkspace;
 }
 
 /** A file to be looked at before it is imported, or imported again */
@@ -68,7 +71,7 @@ let nextId = 1;
 function withoutTables(jobs: readonly ImportJob[], names: ReadonlySet<string>): ImportJob[] {
   return jobs
     .map((job) => ({ ...job, tables: job.tables.filter(({ name }) => !names.has(name)) }))
-    .filter((job) => job.status !== 'done' || job.tables.length > 0);
+    .filter((job) => job.status !== 'done' || job.tables.length > 0 || job.restored);
 }
 
 interface Callbacks {
@@ -91,7 +94,7 @@ export function useDataImport({ onChange, onFinish }: Callbacks): DataImport {
 
   const enqueue = useCallback((
     label: string,
-    work: (update: (changes: Pick<Partial<ImportJob>, 'detail' | 'origin'>) => void) => Promise<ImportedTable[]>,
+    work: (update: (changes: Pick<Partial<ImportJob>, 'detail' | 'origin' | 'restored'>) => void) => Promise<ImportedTable[]>,
     replaces?: string
   ) => {
     let job: ImportJob = { id: nextId++, label, status: 'queued', tables: [] };
@@ -131,7 +134,7 @@ export function useDataImport({ onChange, onFinish }: Callbacks): DataImport {
   const enqueueFile = useCallback(({ file, source }: ImportSource, options?: ImportOptions, label = file.name) => {
     enqueue(label, (update) => {
       update({ origin: { file, source } });
-      return importFile(file, source, options);
+      return importFile(file, source, { ...options, onRestore: (restored) => update({ restored }) });
     }, options?.replaces);
   }, [enqueue]);
 
@@ -160,7 +163,7 @@ export function useDataImport({ onChange, onFinish }: Callbacks): DataImport {
       });
       const source = addressSource(address);
       update({ detail: 'Creating table', origin: { file, source } });
-      return importFile(file, source);
+      return importFile(file, source, { onRestore: (restored) => update({ restored }) });
     });
   }, [enqueue]);
 

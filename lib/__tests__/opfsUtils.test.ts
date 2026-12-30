@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getDatabaseFileSize, listOpfsFiles, downloadSavedSessionAsDuckDB, wipeOpfsData } from '../opfsUtils';
+import { getDatabaseFileSize, listOpfsFiles, downloadDatabase, wipeOpfsData } from '../opfsUtils';
 import { isOpfsSupported } from '../duckdbManager';
 
 describe('opfsUtils (no OPFS support in test env)', () => {
@@ -14,8 +14,8 @@ describe('opfsUtils (no OPFS support in test env)', () => {
     expect(files).toEqual([]);
   });
 
-  it('downloadSavedSessionAsDuckDB throws when unsupported', async () => {
-    await expect(downloadSavedSessionAsDuckDB()).rejects.toThrow('Origin Private File System is not supported');
+  it('downloadDatabase throws when unsupported', async () => {
+    await expect(downloadDatabase()).rejects.toThrow('cannot store the database');
   });
 
   it('wipeOpfsData throws when unsupported', async () => {

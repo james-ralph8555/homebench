@@ -9,7 +9,7 @@ import {
   type RecoveryAction,
   type RecoveryDiagnostics,
 } from '@/lib/recoveryStateMachine';
-import { wipeOpfsData, downloadSavedSessionAsDuckDB } from '@/lib/opfsUtils';
+import { wipeOpfsData, downloadDatabase } from '@/lib/opfsUtils';
 import { logger } from '@/lib/logger';
 
 const STATE_COLORS: Record<string, string> = {
@@ -83,7 +83,7 @@ export const RecoveryStatus: React.FC = () => {
           setError('Reconnection failed. Try exporting your data before resetting.');
         }
       } else if (action.id === 'export_backup') {
-        await downloadSavedSessionAsDuckDB();
+        await downloadDatabase();
       } else if (action.id === 'retry_recovery') {
         await machine.evaluateRecoverability();
         if (machine.getState().state === 'recoverable') {

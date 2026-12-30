@@ -59,7 +59,7 @@ export async function editTable(table: CatalogTable, edit: TableEdit): Promise<v
   }
   const statements = editTableSql(table, edit, conversions);
   if (statements.length === 0) return;
-  await executeScript(statements, { signal: new AbortController().signal, onResult: () => {} });
+  await executeScript(statements);
   await renameInCharts(table.name, edit.newName, new Map(edit.columns.map(({ name, newName }) => [name, newName])));
 }
 

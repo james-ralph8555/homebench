@@ -10,9 +10,12 @@ import { useLiveQuery } from '@/hooks/useLiveQuery';
 import { useQueryRunner, type QueryRun, type ResultView } from '@/hooks/useQueryRunner';
 import { useQueryTabs, type QueryToOpen } from '@/hooks/useQueryTabs';
 import { useSchemaCatalog } from '@/hooks/useSchemaCatalog';
-import { executeDurableWrite } from '@/lib/durableOperations';
+import { confirmAction } from '@/lib/confirm';
+import { countChartsOf } from '@/lib/dashboardStore';
+import { dropTable, watchForReset } from '@/lib/deleteData';
 import { logger } from '@/lib/logger';
 import { tableNameFor } from '@/lib/dataImport';
+import { protectStorageQuietly } from '@/lib/persistentStorage';
 import { addQueryToHistory, getAllQueries, updateQuery, type SavedChart } from '@/lib/queryStore';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { formatIdent, isReadStatement, isSubquery, quoteIdent, splitStatements, statementKeyword } from '@/lib/sqlText';
@@ -20,6 +23,7 @@ import { toast } from '@/lib/toast';
 import { formatDuration, formatRowCount, toErrorMessage } from '@/lib/utils';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { Button } from '@/components/ui/Button';
+import { ConfirmDialog } from './ConfirmDialog';
 import { EditTableDialog } from './EditTableDialog';
 import { ErrorBoundary } from './ErrorBoundary';
 import { exportWithNotice } from './ExportButton';
@@ -92,6 +96,13 @@ export const TabbedWorkbench: React.FC = () => {
   const [useWebGL, setUseWebGL] = useState<boolean>(true);
   const [chartRowLimit, setChartRowLimit] = useState<number>(10000);
   const [settingsHydrated, setSettingsHydrated] = useState(false);
+
+  const hasData = catalog.tables.length > 0;
+  React.useEffect(() => {
+    if (hasData) protectStorageQuietly().catch((error) => logger.warn('Could not ask for persistent storage:', error));
+  }, [hasData]);
+
+  React.useEffect(() => watchForReset(() => window.location.reload()), []);
 
   // Load persisted settings on mount (client only) to prevent SSR/CSR mismatches
   React.useEffect(() => {
@@ -215,13 +226,23 @@ export const TabbedWorkbench: React.FC = () => {
 
   const showDashboard = useCallback(() => setPage('dashboard'), []);
 
-  const dropTable = useCallback(async (table: CatalogTable) => {
-    if (!confirm(`Delete the ${table.kind} "${table.name}"? This cannot be undone.`)) return;
-    const result = await executeDurableWrite(`DROP ${table.kind.toUpperCase()} ${quoteIdent(table.name)}`, [], {
-      description: `Deleting ${table.name}`
+  const confirmAndDrop = useCallback(async (table: CatalogTable) => {
+    const charts = await countChartsOf(table.name);
+    const isConfirmed = await confirmAction({
+      title: `Delete ${table.name}?`,
+      description: [
+        table.kind === 'view' ? 'The tables it reads stay.' : `Its ${formatRowCount(table.rowCount ?? 0)} are deleted for good.`,
+        charts > 0 && `${charts === 1 ? 'A chart' : `${charts} charts`} on the dashboard will no longer work.`,
+      ].filter(Boolean).join(' '),
+      action: 'Delete',
     });
-    if (result.success) toast({ variant: 'success', title: `Deleted ${table.name}` });
-    else toast({ variant: 'error', title: `Could not delete ${table.name}`, description: toErrorMessage(result.error) });
+    if (!isConfirmed) return;
+    try {
+      await dropTable(table);
+      toast({ variant: 'success', title: `Deleted ${table.name}` });
+    } catch (error) {
+      toast({ variant: 'error', title: `Could not delete ${table.name}`, description: toErrorMessage(error) });
+    }
     void refreshCatalog();
   }, [refreshCatalog]);
 
@@ -231,8 +252,8 @@ export const TabbedWorkbench: React.FC = () => {
     visualize: visualizeTable,
     export: (name, format) => void exportWithNotice(`FROM ${quoteIdent(name)}`, format),
     edit: setTableToEdit,
-    drop: (table) => void dropTable(table),
-  }), [queryTable, openQuery, visualizeTable, dropTable]);
+    drop: (table) => void confirmAndDrop(table),
+  }), [queryTable, openQuery, visualizeTable, confirmAndDrop]);
 
   /** Update the saved query of the visible tab, or ask for a name if it has none. */
   const saveQuery = useCallback(async () => {
@@ -286,6 +307,7 @@ export const TabbedWorkbench: React.FC = () => {
         toast({ variant: 'error', title: `Could not import ${job.label}`, description: job.detail, action: { label: 'Open', onClick: () => setPage('upload') } });
       }
     }
+    for (const job of jobs) if (job.restored) currentRef.current.queryTabs.addAll(job.restored.tabs);
     const imported = jobs.flatMap((job) => job.tables);
     if (imported.length === 0) return;
     const [{ name, rowCount }] = imported;
@@ -471,11 +493,9 @@ export const TabbedWorkbench: React.FC = () => {
         />
       )}
 
-      {/* Settings Modal */}
       {showSettings && (
         <Suspense fallback={null}>
           <SettingsModal
-            isOpen={showSettings}
             onClose={() => setShowSettings(false)}
             theme={theme}
             onThemeToggle={toggleTheme}
@@ -483,13 +503,14 @@ export const TabbedWorkbench: React.FC = () => {
             onWebGLToggle={() => setUseWebGL(prev => !prev)}
             chartRowLimit={chartRowLimit}
             onChartRowLimitChange={setChartRowLimit}
+            onTablesDeleted={() => void refreshCatalog()}
           />
         </Suspense>
       )}
 
-      {/* Instrument Panel */}
       <InstrumentPanel theme={theme} onThemeToggle={toggleTheme} />
       <FileDropOverlay onDrop={handleDrop} />
+      <ConfirmDialog />
       <Toaster />
     </div>
   );

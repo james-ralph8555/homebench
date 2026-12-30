@@ -55,6 +55,11 @@ export async function restoreChart(chart: SavedChart): Promise<void> {
   await db.savedCharts.put(chart);
 }
 
+/** How many charts show a table directly. Queries may read it as well. */
+export async function countChartsOf(table: string): Promise<number> {
+  return db.savedCharts.filter(({ source }) => source.kind === 'table' && source.name === table).count();
+}
+
 /** Let the charts of a table follow when it or its columns are renamed. Queries are left as they are. */
 export async function renameInCharts(table: string, newTable: string, columns: ReadonlyMap<string, string>): Promise<void> {
   await db.transaction('rw', db.savedCharts, async () => {

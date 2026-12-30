@@ -9,34 +9,20 @@ interface EditorStatusProps {
   runningSince: number | null;
 }
 
-/** One line on what the database is doing, most important first. */
+/** What the database is busy with or has a problem with. The status bar shows the rest. */
 export const EditorStatus: React.FC<EditorStatusProps> = ({ runningSince }) => {
-  const { hasWriteAccess, initializationStage, isSaving, isTyping, loadingProgress, multiTabStatus } = useDuckDB();
+  const { hasWriteAccess, initializationStage, loadingProgress, multiTabStatus } = useDuckDB();
 
-  if (runningSince !== null) {
-    return <Status tone="busy">Running <ElapsedTime since={runningSince} /></Status>;
-  }
-  if (initializationStage === 'loading') return <Status tone="busy">{loadingProgress?.message ?? 'Loading database engine...'}</Status>;
-  if (!hasWriteAccess) return <Status tone="error">Changes in this tab are not saved</Status>;
-  if (isSaving) return <Status tone="busy">Saving…</Status>;
-  if (multiTabStatus?.isReconnecting) return <Status tone="busy">Reconnecting to database - don&apos;t close this tab</Status>;
-  const connections = multiTabStatus?.role === 'leader' ? multiTabStatus.activeConnections ?? 0 : 0;
-  if (connections > 0) return <Status tone="info">Database active - {connections} {connections === 1 ? 'tab' : 'tabs'} connected</Status>;
-  if (isTyping) return <Status tone="info">Saving…</Status>;
-  return <Status tone="ok">All changes saved</Status>;
+  if (runningSince !== null) return <Status isBusy>Running <ElapsedTime since={runningSince} /></Status>;
+  if (initializationStage === 'loading') return <Status isBusy>{loadingProgress?.message ?? 'Loading database engine…'}</Status>;
+  if (!hasWriteAccess) return <Status isError>Changes are not stored</Status>;
+  if (multiTabStatus?.isReconnecting) return <Status isBusy>Reconnecting to the database…</Status>;
+  return null;
 };
 
-const TONES = {
-  busy: 'text-blue-600 dark:text-blue-400',
-  info: 'text-blue-600 dark:text-blue-400',
-  ok: 'text-green-600 dark:text-green-400',
-  error: 'text-red-600 dark:text-red-400',
-};
-
-const Status: React.FC<{ tone: keyof typeof TONES; children: React.ReactNode }> = ({ tone, children }) => (
-  // Wide enough for the usual messages, so that the buttons next to it do not move
-  <span role="status" className={cn('flex min-w-28 items-center text-xs', TONES[tone])}>
-    {tone === 'busy' && <span className="mr-2 h-3 w-3 animate-spin rounded-full border-b-2 border-current" />}
+const Status: React.FC<{ isBusy?: boolean; isError?: boolean; children: React.ReactNode }> = ({ isBusy, isError, children }) => (
+  <span role="status" className={cn('flex items-center whitespace-nowrap text-xs', isError ? 'text-red-600 dark:text-red-400' : 'text-blue-600 dark:text-blue-400')}>
+    {isBusy && <span className="mr-2 h-3 w-3 animate-spin rounded-full border-b-2 border-current" />}
     <span>{children}</span>
   </span>
 );

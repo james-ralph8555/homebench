@@ -6,14 +6,13 @@ import type {
   WriteResult as BaseWriteResult, 
   WriteOptions,
   DatabaseError,
-  MultiTabStatus,
   DuckDatabase,
   DuckConnection
 } from './types';
 import { toErrorMessage } from './utils';
 import type { MultiTabDatabaseState } from './multitab/types';
 import { writeMutex } from './multitab/leader';
-import { affectedRows, untilAborted, type StatementResult } from './scriptRunner';
+import { affectedRows, untilAborted, type ScriptOptions } from './scriptRunner';
 import { isReadStatement } from './sqlText';
 
 /**
@@ -439,7 +438,7 @@ const performDurableWrite = async (
  */
 export const executeScript = async (
   statements: readonly string[],
-  { signal, onResult }: { signal: AbortSignal; onResult: (result: StatementResult) => void }
+  { signal = new AbortController().signal, onResult = () => {} }: Partial<Pick<ScriptOptions, 'signal' | 'onResult'>> = {}
 ): Promise<void> => {
   const manager = DuckDBManager.getInstance();
   if (statements.every(isReadStatement)) {
@@ -485,7 +484,7 @@ export const executeScript = async (
  */
 export const executeTemporaryScript = (
   statements: readonly string[],
-  { signal, onResult }: { signal: AbortSignal; onResult: (result: StatementResult) => void }
+  { signal, onResult }: Pick<ScriptOptions, 'signal' | 'onResult'>
 ): Promise<void> => DuckDBManager.getInstance().executeScript(statements, { mode: 'ro', signal, onResult });
 
 /**
@@ -617,91 +616,6 @@ export async function checkDatabaseRecovery(): Promise<void> {
     }
   } catch (error) {
     logger.warn('Error checking database recovery:', error);
-  }
-}
-
-/**
- * Perform comprehensive connection health diagnostics
- * This can be called from UI components to help troubleshoot connection issues
- */
-export async function performConnectionDiagnostics(): Promise<{
-  health: ConnectionHealth;
-  diagnostics: {
-    timestamp: string;
-    isLeader: boolean;
-    opfsSupported: boolean;
-    multiTabStatus: MultiTabStatus | { error: string };
-    databaseTables: string[];
-  };
-}> {
-  const timestamp = new Date().toISOString();
-  
-  try {
-    const manager = DuckDBManager.getInstance();
-    
-    // Get basic database state
-    const dbState = await manager.getDatabaseState();
-    const isLeader = !!dbState?.db;
-    
-    // Get multi-tab status
-    let multiTabStatus;
-    try {
-      multiTabStatus = await manager.getMultiTabStatus();
-    } catch (error) {
-      multiTabStatus = { error: error instanceof Error ? error.message : String(error) };
-    }
-    
-    // Perform health check
-    const health = await validateConnectionHealth(manager);
-    
-    // Get table list to verify database state
-    let databaseTables: string[] = [];
-    try {
-      if (health.canRead) {
-        const result = await manager.executeQuery(
-          "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'BASE TABLE' ORDER BY table_name",
-          [],
-          'ro'
-        );
-        databaseTables = result.toArray().map((row: unknown) => {
-          if (row && typeof row === 'object' && 'table_name' in row) {
-            return String((row as { table_name: unknown }).table_name);
-          }
-          return 'unknown';
-        });
-      }
-    } catch (error) {
-      logger.warn('Could not retrieve table list for diagnostics:', error);
-    }
-    
-    const diagnostics = {
-      timestamp,
-      isLeader,
-      opfsSupported: dbState.isOpfsSupported,
-      multiTabStatus,
-      databaseTables
-    };
-    
-    logger.debug('Connection diagnostics:', { health, diagnostics });
-    
-    return { health, diagnostics };
-  } catch (error) {
-    logger.error('Failed to perform connection diagnostics:', error);
-    
-    return {
-      health: {
-        canRead: false,
-        canWrite: false,
-        error: `Diagnostics failed: ${error instanceof Error ? error.message : String(error)}`
-      },
-      diagnostics: {
-        timestamp,
-        isLeader: false,
-        opfsSupported: false,
-        multiTabStatus: { error: 'Could not get status' },
-        databaseTables: []
-      }
-    };
   }
 }
 

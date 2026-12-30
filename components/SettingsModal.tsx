@@ -1,18 +1,25 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { MemoryUsageBar } from './MemoryUsageBar';
-import { TriangleIcon, BugIcon, RefreshIcon, FileIcon, FolderIcon, WarningIcon, SunIcon, MoonIcon, GitHubIcon } from './icons';
-import { useDuckDB } from '@/contexts/DuckDBContext';
-import { getDatabaseFileSize, wipeOpfsData, downloadSavedSessionAsDuckDB } from '@/lib/opfsUtils';
-import { isOpfsSupported } from '@/lib/duckdbManager';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/Dialog';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Download, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/Dialog';
+import { Input } from '@/components/ui/Input';
+import { Switch } from '@/components/ui/Switch';
+import { useDuckDB } from '@/contexts/DuckDBContext';
+import { downloadBackup } from '@/lib/backup';
+import { confirmAction } from '@/lib/confirm';
+import { deleteEverything, dropAllTables } from '@/lib/deleteData';
 import { logger } from '@/lib/logger';
-import { getAllQueries } from '@/lib/queryStore';
+import { getDatabaseFileSize, listOpfsFiles } from '@/lib/opfsUtils';
+import { isStorageProtected, protectStorage } from '@/lib/persistentStorage';
+import { toast } from '@/lib/toast';
+import { formatBytes, toErrorMessage } from '@/lib/utils';
+import { MemoryUsageBar } from './MemoryUsageBar';
+
+const REPOSITORY = 'https://github.com/james-ralph8555/homebench';
 
 interface SettingsModalProps {
-  isOpen: boolean;
   onClose: () => void;
   theme: 'light' | 'dark';
   onThemeToggle: () => void;
@@ -20,533 +27,220 @@ interface SettingsModalProps {
   onWebGLToggle: () => void;
   chartRowLimit: number;
   onChartRowLimitChange: (limit: number) => void;
+  onTablesDeleted: () => void;
 }
 
-interface OPFSInfo {
-  supported: boolean;
-  fileSize: number | null;
-  fileExists: boolean;
+interface StorageState {
+  /** Null while there is no database file */
+  databaseSize: number | null;
+  /** What this site can still store, null if the browser does not tell */
+  freeSpace: number | null;
+  isProtected: boolean;
+  files: Awaited<ReturnType<typeof listOpfsFiles>>;
 }
 
-interface OPFSFile {
-  name: string;
-  size: number;
-  type: 'file' | 'directory';
-  lastModified?: number;
+async function readStorageState(): Promise<StorageState> {
+  const [databaseSize, estimate, isProtected, files] = await Promise.all([
+    getDatabaseFileSize(), navigator.storage?.estimate?.(), isStorageProtected(), listOpfsFiles(),
+  ]);
+  const { quota, usage = 0 } = estimate ?? {};
+  return { databaseSize, freeSpace: quota === undefined ? null : quota - usage, isProtected, files };
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
-  isOpen,
-  onClose,
-  theme,
-  onThemeToggle,
-  useWebGL,
-  onWebGLToggle,
-  chartRowLimit,
-  onChartRowLimitChange,
+  onClose, theme, onThemeToggle, useWebGL, onWebGLToggle, chartRowLimit, onChartRowLimitChange, onTablesDeleted,
 }) => {
-  const { db, initializationStage, isReady, multiTabStatus, capabilityMode, capabilityReport } = useDuckDB();
-  const [opfsInfo, setOpfsInfo] = useState<OPFSInfo>({
-    supported: false,
-    fileSize: null,
-    fileExists: false,
-  });
-  const [savedQueryCount, setSavedQueryCount] = useState(0);
-  const [isLoading, setIsLoading] = useState(false);
-  const [opfsFiles, setOpfsFiles] = useState<OPFSFile[]>([]);
-  const [showOpfsBrowser, setShowOpfsBrowser] = useState(false);
+  const { initializationStage, hasWriteAccess, multiTabStatus, capabilityMode, capabilityReport } = useDuckDB();
+  const [storage, setStorage] = useState<StorageState | null>(null);
+  const [isProtectionDeclined, setIsProtectionDeclined] = useState(false);
+  /** What is being done; everything else waits for it */
+  const [busy, setBusy] = useState<'backup' | 'tables' | 'everything' | null>(null);
 
-  const loadOPFSFiles = useCallback(async () => {
-    if (!isOpfsSupported()) {
-      setOpfsFiles([]);
-      return;
-    }
+  const refresh = useCallback(() => {
+    readStorageState().then(setStorage, (error) => logger.warn('Could not read the state of the storage:', error));
+  }, []);
+  useEffect(refresh, [refresh]);
 
+  const run = async (task: NonNullable<typeof busy>, failure: string, work: () => Promise<void>) => {
+    setBusy(task);
     try {
-      const opfsRoot = await navigator.storage.getDirectory();
-      const files: OPFSFile[] = [];
-
-      // List all files in OPFS root
-      for await (const [name, handle] of (opfsRoot as any).entries()) {
-        try {
-          if (handle.kind === 'file') {
-            const file = await handle.getFile();
-            files.push({
-              name,
-              size: file.size,
-              type: 'file',
-              lastModified: file.lastModified,
-            });
-          } else if (handle.kind === 'directory') {
-            files.push({
-              name,
-              size: 0,
-              type: 'directory',
-            });
-          }
-        } catch (error) {
-          logger.warn(`Could not get info for ${name}:`, error);
-          files.push({
-            name,
-            size: 0,
-            type: 'file',
-          });
-        }
-      }
-
-      files.sort((a, b) => a.name.localeCompare(b.name));
-      setOpfsFiles(files);
+      await work();
     } catch (error) {
-      logger.warn('Could not load OPFS files:', error);
-      setOpfsFiles([]);
+      toast({ variant: 'error', title: failure, description: toErrorMessage(error) });
+    } finally {
+      setBusy(null);
+      refresh();
     }
-  }, []);
+  };
 
-  const loadOPFSInfo = useCallback(async () => {
-    const supported = isOpfsSupported();
-    const fileSize = await getDatabaseFileSize();
-    setOpfsInfo({
-      supported,
-      fileSize,
-      fileExists: fileSize !== null,
+  const protect = async () => {
+    setIsProtectionDeclined(!(await protectStorage()));
+    refresh();
+  };
+
+  const deleteTables = async () => {
+    const isConfirmed = await confirmAction({
+      title: 'Delete all tables?',
+      description: 'All tables and views are deleted for good. Saved queries and the dashboard stay.',
+      action: 'Delete all tables',
     });
-    
-    // Load OPFS files if supported
-    if (supported) {
-      await loadOPFSFiles();
-    }
-  }, [loadOPFSFiles]);
-
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    if (!isConfirmed) return;
+    await run('tables', 'Could not delete the tables', async () => {
+      await dropAllTables();
+      onTablesDeleted();
+      toast({ variant: 'success', title: 'Deleted all tables' });
+    });
   };
 
-  const openProjectGithub = useCallback(() => {
-    try {
-      window.open('https://github.com/james-ralph8555/homebench', '_blank', 'noopener,noreferrer');
-    } catch {
-      // noop
-    }
-  }, []);
-
-  useEffect(() => {
-    if (isOpen) {
-      loadOPFSInfo();
-      getAllQueries().then(
-        ({ length }) => setSavedQueryCount(length),
-        (error) => logger.warn('Could not load saved queries:', error)
-      );
-    }
-  }, [isOpen, loadOPFSInfo]);
-
-  const handleWipeOpfs = async () => {
-    // Check if this is a client tab - only leader can wipe OPFS data
-    if (multiTabStatus?.role === 'client') {
-      alert('Database management must be done from the original tab that has the database. Please switch to that tab to manage data.');
-      return;
-    }
-    
-    if (!confirm('Wipe all OPFS data? This will delete the entire database and cannot be undone. The page will reload after wiping.')) return;
-    
-    setIsLoading(true);
-    try {
-      await wipeOpfsData();
-      await loadOPFSInfo(); // Refresh OPFS info and files
-      // Reload the page to reinitialize with clean OPFS
-      window.location.reload();
-    } catch (error: any) {
-      alert(`Failed to wipe OPFS: ${error.message}`);
-    } finally {
-      setIsLoading(false);
-    }
+  const deleteAll = async () => {
+    const isConfirmed = await confirmAction({
+      title: 'Delete everything?',
+      description: 'All tables, saved queries, charts, recent queries and settings are deleted for good, in all windows.',
+      action: 'Delete everything',
+    });
+    if (isConfirmed) await run('everything', 'Could not delete everything', deleteEverything);
   };
 
-  const handleDownloadSession = async () => {
-    try {
-      setIsLoading(true);
-      await downloadSavedSessionAsDuckDB();
-    } catch (error: any) {
-      alert(`Failed to download session: ${error.message}`);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-
-  const handleDeleteAllData = async () => {
-    // Check if this is a client tab - only leader can delete all data
-    if (multiTabStatus?.role === 'client') {
-      alert('Data deletion must be done from the original tab that has the database. Please switch to that tab to delete all data.');
-      return;
-    }
-    
-    if (!confirm('Delete ALL application data including database, saved queries, and settings? This cannot be undone and will reload the page.')) {
-      return;
-    }
-    
-    setIsLoading(true);
-    try {
-      // 1. Wipe OPFS data (database)
-      try {
-        await wipeOpfsData();
-        logger.info('OPFS data wiped');
-      } catch (error) {
-        logger.warn('Failed to wipe OPFS:', error);
-      }
-      
-      // 2. Clear all localStorage (settings)
-      try {
-        localStorage.clear();
-        logger.info('LocalStorage cleared');
-      } catch (error) {
-        logger.warn('Failed to clear localStorage:', error);
-      }
-      
-      // 3. Clear sessionStorage
-      try {
-        sessionStorage.clear();
-        logger.info('SessionStorage cleared');
-      } catch (error) {
-        logger.warn('Failed to clear sessionStorage:', error);
-      }
-      
-      // 4. Clear IndexedDB (saved queries, history, editor tabs)
-      try {
-        const databases = await indexedDB.databases();
-        await Promise.all(
-          databases.map(db => {
-            if (db.name) {
-              const deleteReq = indexedDB.deleteDatabase(db.name);
-              return new Promise<void>((resolve, reject) => {
-                deleteReq.onsuccess = () => resolve();
-                deleteReq.onerror = () => reject(deleteReq.error);
-              });
-            }
-          })
-        );
-        logger.info('IndexedDB databases cleared');
-      } catch (error) {
-        logger.warn('Failed to clear IndexedDB:', error);
-      }
-      
-      logger.info('All application data deleted successfully');
-      
-      // Reload the page to reinitialize everything
-      window.location.reload();
-    } catch (error: any) {
-      alert(`Failed to delete all data: ${error.message}`);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const stored = storage?.databaseSize ?? null;
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent aria-describedby={undefined} className="flex max-h-[90vh] max-w-xl flex-col">
         <DialogHeader>
           <DialogTitle>Settings</DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-6">
-          {/* Theme Settings */}
-          <div className="space-y-3">
-            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Appearance</h3>
-            <div className="flex items-center justify-between">
-              <span className="text-gray-700 dark:text-gray-300">Theme</span>
-              <Button onClick={onThemeToggle} className="inline-flex items-center space-x-2">
-                {theme === 'dark' ? (
-                  <>
-                    <MoonIcon /> <span>Dark</span>
-                  </>
-                ) : (
-                  <>
-                    <SunIcon /> <span>Light</span>
-                  </>
-                )}
-              </Button>
-            </div>
-          </div>
-
-          {/* Performance Settings */}
-          <div className="space-y-3">
-            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Performance</h3>
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-gray-700 dark:text-gray-300">Use WebGL for Charts</span>
-                <Button onClick={onWebGLToggle} variant={useWebGL ? 'default' : 'secondary'}>
-                  {useWebGL ? 'On' : 'Off'}
-                </Button>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-gray-700 dark:text-gray-300">Chart Row Limit</span>
-                <input
+        <div className="-mx-6 min-h-0 space-y-6 overflow-y-auto px-6">
+          <Section title="Appearance">
+            <Setting label="Dark theme">
+              {(id) => <Switch id={id} checked={theme === 'dark'} onCheckedChange={onThemeToggle} />}
+            </Setting>
+            <Setting label="Draw charts with the graphics card" hint="Faster with many points. Turn it off if scatter charts stay empty.">
+              {(id) => <Switch id={id} checked={useWebGL} onCheckedChange={onWebGLToggle} />}
+            </Setting>
+            <Setting label="Most points in a chart" hint="Charts with more rows show a random sample or the largest groups.">
+              {(id) => (
+                <Input
+                  id={id}
                   type="number"
                   min={1}
                   defaultValue={chartRowLimit}
-                  onChange={(e) => {
-                    const limit = parseInt(e.target.value, 10);
+                  onChange={(event) => {
+                    const limit = parseInt(event.target.value, 10);
                     // Keep the last valid limit while the field is empty
                     if (limit > 0) onChartRowLimitChange(limit);
                   }}
-                  className="w-24 bg-gray-100 dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md px-2 py-1 text-right"
+                  className="h-8 w-28 text-right"
                 />
-              </div>
-              <div className="mt-2">
-                <MemoryUsageBar />
-              </div>
-            </div>
-          </div>
+              )}
+            </Setting>
+          </Section>
 
-          {/* OPFS Storage Viewer */}
-          <div className="space-y-3">
-            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Storage</h3>
-            <div className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 space-y-2">
-              <div className="flex justify-between">
-                <span className="text-sm text-gray-600 dark:text-gray-400">Database Status:</span>
-                <span className={`text-sm font-medium flex items-center space-x-1 ${
-                  initializationStage === 'ready' ? 'text-green-600' :
-                  initializationStage === 'loading' ? 'text-blue-600' :
-                  initializationStage === 'error' ? 'text-red-600' :
-                  'text-gray-600'
-                }`}>
-                  {initializationStage === 'loading' && (
-                    <div className="animate-spin rounded-full h-3 w-3 border-b-2 border-current mr-1"></div>
+          <Section title="Your data">
+            <p className="text-sm text-muted-foreground">
+              Everything stays in this browser on this device. Nothing is uploaded, and nobody else has a copy.
+            </p>
+            {storage && (
+              <>
+                <Setting label="Database">
+                  {() => (
+                    <span className="text-sm text-muted-foreground">
+                      {stored === null ? 'Nothing stored yet' : formatBytes(stored)}
+                      {storage.freeSpace !== null && `, ${formatBytes(storage.freeSpace)} free`}
+                    </span>
                   )}
-                  <span>
-                    {initializationStage === 'ready' ? 'Ready' :
-                     initializationStage === 'loading' ? 'Loading...' :
-                     initializationStage === 'error' ? 'Failed' :
-                     'Not Started'}
-                  </span>
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-sm text-gray-600 dark:text-gray-400">Compatibility Mode:</span>
-                <span className={`text-sm font-medium ${
-                  capabilityMode === 'full' ? 'text-green-600' :
-                  capabilityMode === 'degraded' ? 'text-yellow-600' :
-                  'text-red-600'
-                }`}>
-                  {capabilityMode === 'full' ? 'Full' :
-                   capabilityMode === 'degraded' ? 'Degraded' :
-                   'Unsupported'}
-                </span>
-              </div>
-              {capabilityMode !== 'full' && capabilityReport.missingOptional.length > 0 && (
-                <div className="mt-1">
-                  <span className="text-xs text-yellow-600 dark:text-yellow-400">
-                    Missing optional: {capabilityReport.missingOptional.join(', ')}
-                  </span>
-                </div>
-              )}
-              {capabilityMode === 'unsupported' && capabilityReport.missingRequired.length > 0 && (
-                <div className="mt-1">
-                  <span className="text-xs text-red-600 dark:text-red-400">
-                    Missing required: {capabilityReport.missingRequired.join(', ')}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between">
-                <span className="text-sm text-gray-600 dark:text-gray-400">OPFS Support:</span>
-                <span className={`text-sm font-medium ${
-                  opfsInfo.supported ? 'text-green-600' : 'text-red-600'
-                }`}>
-                  {opfsInfo.supported ? 'Supported' : 'Not Supported'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-sm text-gray-600 dark:text-gray-400">Database File:</span>
-                <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  {opfsInfo.fileExists ? 'Exists' : 'Not Found'}
-                </span>
-              </div>
-              {opfsInfo.fileSize !== null && (
-                <div className="flex justify-between">
-                  <span className="text-sm text-gray-600 dark:text-gray-400">File Size:</span>
-                  <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                    {formatBytes(opfsInfo.fileSize)}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between">
-                <span className="text-sm text-gray-600 dark:text-gray-400">OPFS Files:</span>
-                <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  {opfsFiles.length} files
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-sm text-gray-600 dark:text-gray-400">Saved Queries:</span>
-                <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  {savedQueryCount} stored
-                </span>
-              </div>
-              
-              {/* OPFS File Browser Toggle */}
-              <div className="pt-2 border-t border-gray-300 dark:border-gray-600">
-                <Button variant="link" className="w-full justify-start text-sm inline-flex items-center px-0"
-                  onClick={() => setShowOpfsBrowser(!showOpfsBrowser)}
-                >
-                  <TriangleIcon className={`mr-1 transition-transform duration-200 ${showOpfsBrowser ? 'rotate-90' : 'rotate-0'}`} />
-                  {showOpfsBrowser ? 'Hide OPFS File Browser' : 'Show OPFS File Browser'}
-                </Button>
-              </div>
-            </div>
-
-            {/* OPFS File Browser */}
-            {showOpfsBrowser && (
-              <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg">
-                <div className="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center">
-                  <h4 className="font-medium text-gray-900 dark:text-gray-100">OPFS Files</h4>
-                  <div className="flex space-x-2">
-                    <Button variant="link" className="text-sm px-0 inline-flex items-center" onClick={loadOPFSFiles}>
-                      <RefreshIcon className="mr-1" /> Refresh
-                    </Button>
-                  </div>
-                </div>
-                <div className="max-h-64 overflow-y-auto">
-                  {opfsFiles.length === 0 ? (
-                    <div className="p-4 text-center text-gray-500 dark:text-gray-400 text-sm">
-                      No files found in OPFS
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-gray-200 dark:divide-gray-700">
-                      {opfsFiles.map((file, index) => (
-                        <div key={index} className="p-3 hover:bg-gray-50 dark:hover:bg-gray-700">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center space-x-2">
-                              <span className="text-lg text-gray-600 dark:text-gray-300">
-                                {file.type === 'directory' ? <FolderIcon size={18} /> : <FileIcon size={18} />}
-                              </span>
-                              <span className="font-medium text-sm text-gray-900 dark:text-gray-100">
-                                {file.name}
-                              </span>
-                            </div>
-                            <div className="text-right">
-                              <div className="text-sm text-gray-500 dark:text-gray-400">
-                                {formatBytes(file.size)}
-                              </div>
-                              {file.lastModified && (
-                                <div className="text-xs text-gray-400 dark:text-gray-500">
-                                  {new Date(file.lastModified).toLocaleString()}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
+                </Setting>
+                {stored !== null && (
+                  <Setting
+                    label="Protected from clean-up"
+                    hint={storage.isProtected
+                      ? 'The browser keeps the data even when the disk is full. Clearing the browser data still deletes it.'
+                      : isProtectionDeclined
+                        ? 'The browser declined. It usually agrees once you have used this page for a while or bookmarked it.'
+                        : 'The browser may delete the data when the disk is full.'}
+                  >
+                    {() => storage.isProtected
+                      ? <span className="text-sm text-green-600 dark:text-green-400">Yes</span>
+                      : <Button size="sm" variant="outline" onClick={protect}>Protect</Button>}
+                  </Setting>
+                )}
+              </>
             )}
-          </div>
+            <Setting label="Backup" hint="One file with all tables, saved queries, charts and query tabs. Import it like any other file to get them back. Every DuckDB can open it.">
+              {() => (
+                <Button size="sm" variant="outline" disabled={busy !== null || stored === null} onClick={() => run('backup', 'Could not create the backup', downloadBackup)}>
+                  <Download className="mr-2 h-4 w-4" /> {busy === 'backup' ? 'Preparing…' : 'Download'}
+                </Button>
+              )}
+            </Setting>
+          </Section>
 
-          {/* Data Management */}
-          <div className="space-y-3">
-            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Data Management</h3>
-            <div className="space-y-3">
-              <Button
-                onClick={handleDownloadSession}
-                disabled={isLoading || !opfsInfo.fileExists}
-                variant="secondary"
-                className="w-full justify-start h-auto whitespace-normal break-words text-left px-4 py-6"
-              >
-                <div className="font-medium">Download Session Database</div>
-                <div className="text-sm opacity-75">Export the complete .duckdb file</div>
+          <Section title="Delete">
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" disabled={busy !== null || stored === null} onClick={deleteTables} className="text-red-600 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400">
+                <Trash2 className="mr-2 h-4 w-4" /> {busy === 'tables' ? 'Deleting…' : 'All tables'}
               </Button>
-
-              <Button
-                onClick={handleWipeOpfs}
-                disabled={isLoading || !opfsInfo.supported || multiTabStatus?.role === 'client'}
-                variant="destructive"
-                className="w-full justify-start h-auto whitespace-normal break-words text-left px-4 py-6 inline-flex items-start"
-              >
-                <div className="mt-0.5 mr-2"><WarningIcon /></div>
-                <div>
-                  <div className="font-medium">Wipe OPFS Data</div>
-                  <div className="text-sm opacity-75">
-                    {multiTabStatus?.role === 'client' 
-                      ? 'Only available from the original database tab' 
-                      : 'Delete all database files from browser storage'
-                    }
-                  </div>
-                </div>
-              </Button>
-
-
-              <Button
-                onClick={handleDeleteAllData}
-                disabled={isLoading || multiTabStatus?.role === 'client'}
-                variant="destructive"
-                className="w-full justify-start h-auto whitespace-normal break-words text-left px-4 py-6 inline-flex items-start"
-              >
-                <div className="mt-0.5 mr-2"><WarningIcon /></div>
-                <div>
-                  <div className="font-medium">Delete All Application Data</div>
-                  <div className="text-sm opacity-75">
-                    {multiTabStatus?.role === 'client' 
-                      ? 'Only available from the original database tab' 
-                      : 'Completely reset HomeBench (requires page refresh)'
-                    }
-                  </div>
-                </div>
+              <Button size="sm" variant="outline" disabled={busy !== null} onClick={deleteAll} className="text-red-600 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400">
+                <Trash2 className="mr-2 h-4 w-4" /> {busy === 'everything' ? 'Deleting…' : 'Everything'}
               </Button>
             </div>
-          </div>
+          </Section>
 
-          {isLoading && (
-            <div className="text-center py-4">
-              <div className="inline-block animate-spin rounded-full h-6 w-6 border-b-2 border-blue-600"></div>
-              <span className="ml-2 text-gray-600 dark:text-gray-400">Processing...</span>
-            </div>
-          )}
+          <details className="text-sm">
+            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Technical details</summary>
+            <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+              <Detail term="Database engine">{{ not_started: 'Not started', loading: 'Loading', ready: 'Ready', error: 'Failed to start' }[initializationStage]}</Detail>
+              <Detail term="Runs in">{multiTabStatus?.role === 'client' ? 'Another window' : 'This window'}</Detail>
+              <Detail term="Storage">{hasWriteAccess ? 'Origin private file system (OPFS)' : 'Memory only'}</Detail>
+              <Detail term="Browser features">
+                {capabilityMode === 'full' ? 'All available' : `Missing: ${[...capabilityReport.missingRequired, ...capabilityReport.missingOptional].join(', ')}`}
+              </Detail>
+              {storage && storage.files.length > 0 && (
+                <Detail term="Files">
+                  {storage.files.map(({ name, size }) => <span key={name} className="block font-mono">{name} ({formatBytes(size)})</span>)}
+                </Detail>
+              )}
+              <Detail term="Memory"><MemoryUsageBar /></Detail>
+            </dl>
+          </details>
 
-          {/* Project support / info (prominent) */}
-          <div className="pt-4 border-t border-border">
-            <div
-              className="mt-3 rounded-lg border border-border bg-muted/40 p-4 cursor-pointer hover:bg-muted/60 transition-colors"
-              role="link"
-              tabIndex={0}
-              onClick={openProjectGithub}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  openProjectGithub();
-                }
-              }}
-            >
-              <div className="flex items-start gap-3">
-                {/* GitHub badge */}
-                <div
-                  aria-hidden
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-input text-foreground/80 hover:text-foreground bg-background/60 shrink-0"
-                >
-                  <GitHubIcon size={16} />
-                </div>
-                <div className="flex-1">
-                  <div className="text-sm font-medium text-foreground">Support & Docs</div>
-                  <p className="text-sm text-muted-foreground mt-1" onClick={(e) => e.stopPropagation()}>
-                    Visit the project on GitHub to learn more or get help. You can browse docs and
-                    {' '}<a
-                      href="https://github.com/james-ralph8555/homebench/issues"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline"
-                    >
-                      open an issue
-                    </a>
-                    {' '}for support.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
+          <p className="border-t pt-4 text-sm text-muted-foreground">
+            Questions or problems? See the <Link href={REPOSITORY}>documentation</Link> or <Link href={`${REPOSITORY}/issues`}>open an issue</Link> on GitHub.
+          </p>
         </div>
       </DialogContent>
     </Dialog>
   );
 };
+
+const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+  <section className="space-y-3">
+    <h3 className="font-medium">{title}</h3>
+    {children}
+  </section>
+);
+
+/** A setting with its control on the right. `children` gets the id its label points to. */
+const Setting: React.FC<{ label: string; hint?: string; children: (id: string) => React.ReactNode }> = ({ label, hint, children }) => {
+  const id = React.useId();
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <label htmlFor={id} className="text-sm">{label}</label>
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      </div>
+      <div className="shrink-0">{children(id)}</div>
+    </div>
+  );
+};
+
+const Detail: React.FC<{ term: string; children: React.ReactNode }> = ({ term, children }) => (
+  <>
+    <dt className="text-muted-foreground">{term}</dt>
+    <dd className="min-w-0">{children}</dd>
+  </>
+);
+
+const Link: React.FC<{ href: string; children: React.ReactNode }> = ({ href, children }) => (
+  <a href={href} target="_blank" rel="noreferrer" className="underline hover:text-foreground">{children}</a>
+);

@@ -495,8 +495,8 @@ class RecoveryStateMachine {
 
       case 'export_backup':
         try {
-          const { downloadSavedSessionAsDuckDB } = await import('./opfsUtils');
-          await downloadSavedSessionAsDuckDB();
+          const { downloadDatabase } = await import('./opfsUtils');
+          await downloadDatabase();
           return { success: true, message: 'Backup exported successfully' };
         } catch (e) {
           return {

@@ -1,5 +1,6 @@
 import { logger } from '@/lib/logger';
 import { saveBlob } from './saveFile';
+import { formatBytes } from './utils';
 
 export const DB_FILE_NAME = 'homebench.db';
 export const DB_VFS_PATH = `opfs://${DB_FILE_NAME}`;
@@ -19,40 +20,20 @@ export async function getDatabaseFileSize(): Promise<number | null> {
 }
 
 /** Save a copy of the database file. Every tab can read it, whichever one has the database open. */
-export async function downloadSavedSessionAsDuckDB(): Promise<void> {
+export async function downloadDatabase(fileName = `homebench-${new Date().toISOString().slice(0, 10)}.duckdb`): Promise<void> {
   const { isOpfsSupported } = await import('./duckdbManager');
   if (!isOpfsSupported()) {
-    throw new Error('Origin Private File System is not supported in this browser');
+    throw new Error('This browser cannot store the database, so there is no file to download.');
   }
-  
   try {
     const opfsRoot = await navigator.storage.getDirectory();
-    const fileHandle = await opfsRoot.getFileHandle(DB_FILE_NAME);
-    const file = await fileHandle.getFile();
-
-    if (file.size === 0) {
-      throw new Error('Database file is empty. Create some tables first.');
-    }
-
-    const fileTimestamp = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
-    const downloadName = `homebench_session_${fileTimestamp}.duckdb`;
-    saveBlob(file, downloadName);
-    logger.info(`Downloaded session database: ${downloadName} (${formatFileSize(file.size)})`);
-  } catch (error: any) {
-    if (error.name === 'NotFoundError') {
-      throw new Error('No saved session database found. Upload some data first.');
-    }
-    throw new Error(`Download failed: ${error.message}`);
+    const file = await (await opfsRoot.getFileHandle(DB_FILE_NAME)).getFile();
+    saveBlob(file, fileName);
+    logger.info(`Downloaded ${fileName} (${formatBytes(file.size)})`);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'NotFoundError') throw new Error('There is no saved database yet. Import some data first.');
+    throw error;
   }
-}
-
-// Format file size helper
-function formatFileSize(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return Math.round((bytes / Math.pow(k, i)) * 100) / 100 + ' ' + sizes[i];
 }
 
 // Wipe all OPFS data

@@ -50,6 +50,12 @@ export async function saveEditorState(state: EditorState): Promise<void> {
   localStorage.removeItem(keyFor(BACKUP_KEY, windowId));
 }
 
+/** The tabs of all windows, open or closed. */
+export async function readAllTabs(): Promise<QueryTab[]> {
+  const saved = await Promise.all([...(await listIds())].map(read));
+  return mergeStates(saved.filter((state) => state !== null).sort((a, b) => b.savedAt - a.savedAt).map(({ state }) => state))?.tabs ?? [];
+}
+
 /** Save without waiting, for a page that is about to go away: it can cut off a write to IndexedDB. */
 export function backUpEditorState(state: EditorState): void {
   try {

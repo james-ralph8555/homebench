@@ -3,6 +3,7 @@
  */
 
 import type { Table as ArrowTable } from 'apache-arrow';
+import { BACKUP_SCHEMA, parseWorkspace, restoreWorkspace, type RestoredWorkspace } from './backup';
 import { convertColumn, describeLoss } from './columnConversion';
 import { dataFormat } from './dataFormats';
 import { DuckDBManager } from './duckdbManager';
@@ -44,6 +45,8 @@ export interface ImportOptions {
   tableName?: string;
   /** An earlier import of the same data under another name, which goes once this one is there */
   replaces?: string;
+  /** Called with what a backup contained besides tables */
+  onRestore?: (restored: RestoredWorkspace) => void;
 }
 
 interface ExistingTable {
@@ -93,8 +96,13 @@ async function listExistingTables(): Promise<ExistingTable[]> {
   return result.toArray().map((row) => row.toJSON() as unknown as ExistingTable);
 }
 
-/** Create a table from the rows of `query` and mark it as imported from `source`. */
-async function createImportedTable(preferredName: string, source: string, query: string): Promise<ImportedTable> {
+/** Create a table from the rows of `query` and mark it as imported from `source`, unless it has another comment. */
+async function createImportedTable(
+  preferredName: string,
+  source: string,
+  query: string,
+  comment: string | null = importComment(source)
+): Promise<ImportedTable> {
   for (let attempt = 1; ; attempt++) {
     const { name, replaced } = chooseTable(preferredName, source, await listExistingTables());
     const result = await executeDurableWrite(`CREATE ${replaced ? 'OR REPLACE ' : ''}TABLE ${quoteIdent(name)} AS ${query}`, [], {
@@ -102,8 +110,10 @@ async function createImportedTable(preferredName: string, source: string, query:
       retryAttempts: 3 // File operations may need more retries
     });
     if (result.success) {
-      const marked = await executeDurableWrite(`COMMENT ON TABLE ${quoteIdent(name)} IS ${quoteLiteral(importComment(source))}`);
-      if (!marked.success) logger.warn(`Could not record where "${name}" came from:`, marked.error);
+      if (comment !== null) {
+        const marked = await executeDurableWrite(`COMMENT ON TABLE ${quoteIdent(name)} IS ${quoteLiteral(comment)}`);
+        if (!marked.success) logger.warn(`Could not record where "${name}" came from:`, marked.error);
+      }
       return { name, rowCount: result.rowsAffected, replaced, warnings: [], notes: [] };
     }
     const message = toErrorMessage(result.error);
@@ -171,7 +181,7 @@ export async function withDataFile<T>(file: File, work: (registeredName: string)
 export async function importFile(file: File, source = file.name, options: ImportOptions = {}): Promise<ImportedTable[]> {
   return withDataFile(file, async (registeredName) => {
     const format = dataFormat(file.name);
-    if (format === 'duckdb') return importDatabase(registeredName, source);
+    if (format === 'duckdb') return importDatabase(registeredName, source, options.onRestore);
     const name = tableNameFor(file.name);
     if (format !== 'xlsx') return [await importRows(registeredName, file, name, source, options)];
 
@@ -250,19 +260,19 @@ function explainImportError(message: string): string {
   return message;
 }
 
-/** Copy the tables and views of a registered DuckDB database file. */
-async function importDatabase(registeredName: string, source: string): Promise<ImportedTable[]> {
+/** Copy the tables and views of a registered DuckDB database file, and what else a backup contains. */
+async function importDatabase(registeredName: string, source: string, onRestore?: (restored: RestoredWorkspace) => void): Promise<ImportedTable[]> {
   const manager = DuckDBManager.getInstance();
   // Another tab may be importing a database at the same time
   const alias = `import_${crypto.randomUUID().replace(/-/g, '')}`;
   const listObjects = async (kind: 'table' | 'view') => {
     const result: ArrowTable = await manager.executeQuery(`
-      SELECT schema_name AS schema, ${kind}_name AS name, sql
+      SELECT schema_name AS schema, ${kind}_name AS name, sql, comment
       FROM duckdb_${kind}s()
       WHERE database_name = ${quoteLiteral(alias)} AND NOT internal
       ORDER BY ${kind}_oid
     `);
-    return result.toArray().map((row) => row.toJSON() as { schema: string; name: string; sql: string });
+    return result.toArray().map((row) => row.toJSON() as { schema: string; name: string; sql: string; comment: string | null });
   };
 
   await manager.executeQuery(`ATTACH ${quoteLiteral(registeredName)} AS ${alias} (READ_ONLY)`);
@@ -270,10 +280,21 @@ async function importDatabase(registeredName: string, source: string): Promise<I
     const imported: ImportedTable[] = [];
     // Whether something here has the name of something in the imported database
     let hasNameClash = false;
-    for (const { schema, name } of await listObjects('table')) {
+    const objects = await listObjects('table');
+    const isBackup = objects.some(({ schema }) => schema === BACKUP_SCHEMA);
+    const newNames = new Map<string, string>();
+    for (const { schema, name, comment } of objects) {
+      if (schema === BACKUP_SCHEMA) continue;
       const preferredName = schema === 'main' ? name : `${schema}_${name}`;
-      const table = await createImportedTable(preferredName, `${source} (${schema}.${name})`, `FROM ${alias}.${quoteIdent(schema)}.${quoteIdent(name)}`);
+      const table = await createImportedTable(
+        preferredName,
+        `${source} (${schema}.${name})`,
+        `FROM ${alias}.${quoteIdent(schema)}.${quoteIdent(name)}`,
+        // The tables of a backup still are from the files they were imported from
+        isBackup ? comment : undefined
+      );
       hasNameClash ||= table.name.toLowerCase() !== preferredName.toLowerCase();
+      if (schema === 'main') newNames.set(name, table.name);
       imported.push(table);
     }
 
@@ -290,8 +311,13 @@ async function importDatabase(registeredName: string, source: string): Promise<I
       else skippedViews.push(name);
     }
 
-    if (imported.length === 0) throw new Error('This database contains no tables.');
-    if (skippedViews.length > 0) imported[0].warnings.push(`Views not copied: ${skippedViews.join(', ')}`);
+    if (isBackup) {
+      const workspace = parseWorkspace(await manager.executeQuery(`SELECT content FROM ${alias}.${BACKUP_SCHEMA}.workspace`));
+      if (workspace) onRestore?.(await restoreWorkspace(workspace, newNames));
+    } else if (imported.length === 0) {
+      throw new Error('This database contains no tables.');
+    }
+    if (skippedViews.length > 0) imported[0]?.warnings.push(`Views not copied: ${skippedViews.join(', ')}`);
     return imported;
   } finally {
     await manager.executeQuery(`DETACH DATABASE ${alias}`);
