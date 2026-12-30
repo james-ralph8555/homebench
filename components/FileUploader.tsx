@@ -28,7 +28,7 @@ interface FileUploaderProps {
 
 export const FileUploader: React.FC<FileUploaderProps> = ({ imports, tables, onPreview, onQuery, onVisualize }) => {
   const { isReady, initializationStage } = useDuckDB();
-  const { importFiles, importText, importUrl, importSampleData, jobs, reviews, finishReview, isReviewing, setIsReviewing, adjust, combine } = imports;
+  const { importFiles, importText, importUrl, importSampleData, jobs: allJobs, reviews, finishReview, isReviewing, setIsReviewing, adjust, combine } = imports;
   const [address, setAddress] = useState('');
   const [dismissed, setDismissed] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -59,6 +59,12 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ imports, tables, onP
   const review = reviews[0];
   const takenNames = useMemo(() => new Set(tables.map(({ name }) => name.toLowerCase())), [tables]);
 
+  // Tables can be deleted after they were imported, here or in another window
+  const jobs = useMemo(() => {
+    const names = new Set(tables.map(({ name }) => name));
+    return allJobs.map((job) => ({ ...job, tables: job.tables.filter(({ name }) => names.has(name)) }))
+      .filter((job) => job.status !== 'done' || job.tables.length > 0 || job.restored);
+  }, [allJobs, tables]);
   const isImporting = jobs.some(({ status }) => status === 'queued' || status === 'running');
   const [combination, setCombination] = useState<Combination | null>(null);
   useEffect(() => {
@@ -255,7 +261,7 @@ const ImportRow: React.FC<ImportRowProps> = ({ job, onPreview, onQuery, onVisual
         <span className="font-medium">{table.name}</span>
         <span className="min-w-0 flex-1 text-xs text-muted-foreground">
           {table.rowCount !== undefined && `${formatRowCount(table.rowCount)} `}
-          {table.replaced ? 'replaced from' : 'from'} <span className="break-all">{job.label}</span>{table.sheet !== undefined && !job.label.endsWith(`(${table.sheet})`) && ` (${table.sheet})`}
+          {job.isAddition ? 'extended by' : table.replaced ? 'replaced from' : 'from'} <span className="break-all">{job.label}</span>{table.sheet !== undefined && !job.label.endsWith(`(${table.sheet})`) && ` (${table.sheet})`}
           {table.notes.map((note) => <span key={note} className="block">{note}</span>)}
           {table.warnings.map((warning) => (
             <span key={warning} className="block text-amber-700 dark:text-amber-400">{warning}</span>

@@ -2,7 +2,7 @@
 
 import type { Table as ArrowTable } from 'apache-arrow';
 import { convertColumn } from './columnConversion';
-import { renameInCharts } from './dashboardStore';
+import { renameInCharts, type TableRename } from './dashboardStore';
 import { executeReadQuery, executeScript } from './durableOperations';
 import type { CatalogTable } from './schemaCatalog';
 import { quoteIdent } from './sqlText';
@@ -49,8 +49,8 @@ export function editTableSql(
   return statements.length > 0 ? ['BEGIN', ...statements, 'COMMIT'] : [];
 }
 
-/** Apply an edit to a table, and to the charts that show it. */
-export async function editTable(table: CatalogTable, edit: TableEdit): Promise<void> {
+/** Apply an edit to a table, and to the charts that show it. Returns what has a new name now. */
+export async function editTable(table: CatalogTable, edit: TableEdit): Promise<TableRename> {
   const conversions = new Map<string, string>();
   for (const column of edit.columns) {
     if (!column.isRemoved && column.newType !== column.type) {
@@ -58,9 +58,10 @@ export async function editTable(table: CatalogTable, edit: TableEdit): Promise<v
     }
   }
   const statements = editTableSql(table, edit, conversions);
-  if (statements.length === 0) return;
-  await executeScript(statements);
-  await renameInCharts(table.name, edit.newName, new Map(edit.columns.map(({ name, newName }) => [name, newName])));
+  if (statements.length > 0) await executeScript(statements);
+  const rename = { table: table.name, newTable: edit.newName, columns: new Map(edit.columns.map(({ name, newName }) => [name, newName])) };
+  await renameInCharts(rename);
+  return rename;
 }
 
 /** Names of the views whose definition mentions a table. They break when it is renamed. */

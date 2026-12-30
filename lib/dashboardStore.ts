@@ -1,6 +1,7 @@
 /** The charts of the dashboard, kept in IndexedDB. */
 
 import { liveQuery } from 'dexie';
+import type { ChartConfig, ChartSource } from './chartQuery';
 import { db, type SavedChart } from './queryStore';
 
 export type NewChart = Omit<SavedChart, 'id' | 'position'>;
@@ -60,16 +61,29 @@ export async function countChartsOf(table: string): Promise<number> {
   return db.savedCharts.filter(({ source }) => source.kind === 'table' && source.name === table).count();
 }
 
-/** Let the charts of a table follow when it or its columns are renamed. Queries are left as they are. */
-export async function renameInCharts(table: string, newTable: string, columns: ReadonlyMap<string, string>): Promise<void> {
-  await db.transaction('rw', db.savedCharts, async () => {
-    await db.savedCharts.toCollection().modify((chart) => {
-      if (chart.source.kind !== 'table' || chart.source.name !== table) return;
-      chart.source = { kind: 'table', name: newTable };
-      for (const field of ['x', 'y', 'series', 'size'] as const) {
-        const name = chart.config[field];
-        if (name !== undefined) chart.config[field] = columns.get(name) ?? name;
-      }
-    });
+export interface TableRename {
+  table: string;
+  newTable: string;
+  /** New names of its columns by the old ones */
+  columns: ReadonlyMap<string, string>;
+}
+
+/** The same chart, after its table was renamed. SQL is left as it is. */
+export function followRename<T extends { source: ChartSource | null; config: ChartConfig | null }>(chart: T, { table, newTable, columns }: TableRename): T {
+  if (chart.source?.kind !== 'table' || chart.source.name !== table) return chart;
+  const config = chart.config && { ...chart.config };
+  if (config) {
+    for (const field of ['x', 'y', 'series', 'size'] as const) {
+      const name = config[field];
+      if (name !== undefined) config[field] = columns.get(name) ?? name;
+    }
+  }
+  return { ...chart, source: { kind: 'table', name: newTable }, config };
+}
+
+/** Let the charts of the dashboard follow a renamed table. */
+export async function renameInCharts(rename: TableRename): Promise<void> {
+  await db.savedCharts.toCollection().modify((chart, ref) => {
+    ref.value = followRename(chart, rename);
   });
 }

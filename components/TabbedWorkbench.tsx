@@ -12,7 +12,7 @@ import { useQueryTabs, type QueryToOpen } from '@/hooks/useQueryTabs';
 import { useSchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { downloadBackup } from '@/lib/backup';
 import { confirmAction } from '@/lib/confirm';
-import { countChartsOf } from '@/lib/dashboardStore';
+import { countChartsOf, followRename } from '@/lib/dashboardStore';
 import { dropTable, watchForReset } from '@/lib/deleteData';
 import { logger } from '@/lib/logger';
 import { tableNameFor } from '@/lib/dataImport';
@@ -536,11 +536,13 @@ export const TabbedWorkbench: React.FC = () => {
           table={tableToEdit}
           tables={catalog.tables}
           onClose={() => setTableToEdit(null)}
-          onSaved={(name) => {
+          onSaved={(rename) => {
             setTableToEdit(null);
-            setPreviewTable((previewed) => (previewed === tableToEdit.name ? name : previewed));
+            setPreviewTable((previewed) => (previewed === rename.table ? rename.newTable : previewed));
+            setChart((previous) => followRename(previous, rename));
+            imports.renameTable(rename.table, rename.newTable);
             void refreshCatalog();
-            toast({ variant: 'success', title: `Changed ${name}` });
+            toast({ variant: 'success', title: `Changed ${rename.newTable}` });
           }}
         />
       )}

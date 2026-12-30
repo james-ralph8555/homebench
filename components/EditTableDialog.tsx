@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/Label';
 import { convertColumn, describeLoss } from '@/lib/columnConversion';
 import { COLUMN_TYPES } from '@/lib/columnTypes';
+import type { TableRename } from '@/lib/dashboardStore';
 import { editTable, findDependentViews, type ColumnEdit } from '@/lib/editTable';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { quoteIdent } from '@/lib/sqlText';
@@ -17,7 +18,7 @@ interface EditTableDialogProps {
   table: CatalogTable;
   tables: readonly CatalogTable[];
   onClose: () => void;
-  onSaved: (newName: string) => void;
+  onSaved: (rename: TableRename) => void;
 }
 
 /** Changes the name of a table, and the names, types and existence of its columns. */
@@ -57,8 +58,7 @@ export const EditTableDialog: React.FC<EditTableDialogProps> = ({ table, tables,
     setIsSaving(true);
     setError(null);
     try {
-      await editTable(table, { newName, columns: columns.map((column) => ({ ...column, newName: column.newName.trim() })) });
-      onSaved(newName);
+      onSaved(await editTable(table, { newName, columns: columns.map((column) => ({ ...column, newName: column.newName.trim() })) }));
     } catch (e) {
       setError(toErrorMessage(e));
       setIsSaving(false);

@@ -34,6 +34,8 @@ export interface ImportJob {
   origin?: ImportSource;
   /** What a backup contained besides tables */
   restored?: RestoredWorkspace;
+  /** Whether the rows went into a table that was there before */
+  isAddition?: boolean;
 }
 
 /** A file to be looked at before it is imported, or imported again */
@@ -61,6 +63,8 @@ export interface DataImport {
   adjust: (job: ImportJob, table?: ImportedTable) => void;
   /** Put tables into one */
   combine: (combination: Combination, name: string) => Promise<void>;
+  /** Keep track of a table that has another name now. */
+  renameTable: (name: string, newName: string) => void;
 }
 
 const REVIEW_KEY = 'reviewColumnTypes';
@@ -120,8 +124,10 @@ export function useDataImport({ onChange, onFinish }: Callbacks): DataImport {
     state.last = state.last.then(async () => {
       update({ status: 'running' });
       try {
-        finish(await work(update));
-        void onChange();
+        const tables = await work(update);
+        // The list only shows tables that the rest of the app knows
+        await onChange();
+        finish(tables);
       } catch (error) {
         update({ status: 'error', detail: toErrorMessage(error) });
       }
@@ -194,12 +200,17 @@ export function useDataImport({ onChange, onFinish }: Callbacks): DataImport {
     await onChange();
     const gone = new Set(combination.parts.map((table) => table.name));
     const label = `${gone.size} ${gone.size === 1 ? 'file' : 'files'}`;
-    const table: ImportedTable = { name, replaced: combination.target !== null, warnings: [], notes: [] };
+    const table: ImportedTable = { name, replaced: false, warnings: [], notes: [] };
     setJobs((previous) => [
-      { id: nextId++, label, status: 'done', tables: [table] },
+      { id: nextId++, label, status: 'done', tables: [table], isAddition: combination.target !== null },
       ...withoutTables(previous, new Set([...gone, name])),
     ]);
   }, [onChange]);
+
+  const renameTable = useCallback((name: string, newName: string) => {
+    setJobs((previous) => previous.map((job) => ({ ...job, tables: job.tables.map((table) => (table.name === name ? { ...table, name: newName } : table)) })));
+    setReviews((previous) => previous.map((review) => (review.replaces === name ? { ...review, replaces: newName } : review)));
+  }, []);
 
   return {
     jobs,
@@ -213,5 +224,6 @@ export function useDataImport({ onChange, onFinish }: Callbacks): DataImport {
     finishReview,
     adjust,
     combine,
+    renameTable,
   };
 }
