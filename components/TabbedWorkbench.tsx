@@ -3,13 +3,14 @@
 import React, { useState, useCallback, useMemo, useRef, Suspense } from 'react';
 import dynamic from 'next/dynamic';
 import Image from 'next/image';
-import { Settings } from 'lucide-react';
+import { Download, LayoutDashboard, ChartColumn, Moon, Plus, Search, Settings, Sun, Upload } from 'lucide-react';
 import { useDuckDB } from '@/contexts/DuckDBContext';
 import { useDataImport, type ImportJob } from '@/hooks/useDataImport';
 import { useLiveQuery } from '@/hooks/useLiveQuery';
 import { useQueryRunner, type QueryRun, type ResultView } from '@/hooks/useQueryRunner';
 import { useQueryTabs, type QueryToOpen } from '@/hooks/useQueryTabs';
 import { useSchemaCatalog } from '@/hooks/useSchemaCatalog';
+import { downloadBackup } from '@/lib/backup';
 import { confirmAction } from '@/lib/confirm';
 import { countChartsOf } from '@/lib/dashboardStore';
 import { dropTable, watchForReset } from '@/lib/deleteData';
@@ -32,6 +33,7 @@ import { InstrumentPanel } from './InstrumentPanel';
 import { QueryWorkspace } from './QueryWorkspace';
 import { SaveQueryDialog } from './SaveQueryDialog';
 import { SaveTableDialog } from './SaveTableDialog';
+import { SearchDialog, type SearchAction } from './SearchDialog';
 import type { TableActions } from './SchemaExplorer';
 import type { RunTarget, SQLEditorHandle } from './SQLEditor';
 import { Toaster } from './Toaster';
@@ -90,6 +92,7 @@ export const TabbedWorkbench: React.FC = () => {
   const [sqlForTable, setSqlForTable] = useState<string | null>(null);
   const [tableToEdit, setTableToEdit] = useState<CatalogTable | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
   // Default values that are the same on server and client to avoid hydration mismatches
   const [modifierKey, setModifierKey] = useState('Ctrl+');
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
@@ -299,6 +302,20 @@ export const TabbedWorkbench: React.FC = () => {
     return () => document.removeEventListener('keydown', handleShortcut);
   }, [page, runEditor, saveQuery]);
 
+  // Before the editor, which has its own use for Ctrl+K on a Mac
+  React.useEffect(() => {
+    const isMac = modifierKey === '⌘';
+    const handleSearchShortcut = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'k' || event.shiftKey || event.altKey || !(isMac ? event.metaKey : event.ctrlKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // Not on top of another dialog
+      if (!document.querySelector('[role=dialog], [role=alertdialog]')) setIsSearchOpen(true);
+    };
+    document.addEventListener('keydown', handleSearchShortcut, { capture: true });
+    return () => document.removeEventListener('keydown', handleSearchShortcut, { capture: true });
+  }, [modifierKey]);
+
   const handleImportsFinished = useCallback((jobs: ImportJob[]) => {
     const { page: currentPage, queryTabs: { activeTab: visibleTab } } = currentRef.current;
     const isWatching = currentPage === 'upload';
@@ -340,6 +357,20 @@ export const TabbedWorkbench: React.FC = () => {
   const preview = catalog.tables.find(({ name }) => name === previewTable);
   const toggleTheme = () => setTheme(t => t === 'dark' ? 'light' : 'dark');
   const showImport = () => setPage('upload');
+  const searchActions: SearchAction[] = [
+    { name: 'New query', context: 'tab', icon: Plus, run: () => { setPage('query'); queryTabs.add(); } },
+    { name: 'Import data', context: 'file open load url csv excel', icon: Upload, run: showImport },
+    { name: 'New chart', context: 'visualization plot', icon: ChartColumn, run: newChart },
+    { name: 'Dashboard', context: 'charts', icon: LayoutDashboard, run: showDashboard },
+    {
+      name: 'Download backup',
+      context: 'save export database',
+      icon: Download,
+      run: () => void downloadBackup().catch((error) => toast({ variant: 'error', title: 'Could not create the backup', description: toErrorMessage(error) })),
+    },
+    { name: `Use the ${theme === 'dark' ? 'light' : 'dark'} theme`, context: 'mode color appearance', icon: theme === 'dark' ? Sun : Moon, run: toggleTheme },
+    { name: 'Settings', context: 'options preferences delete storage', icon: Settings, run: () => setShowSettings(true) },
+  ];
 
   return (
     // The body reserves 2.5rem for the status bar
@@ -359,6 +390,11 @@ export const TabbedWorkbench: React.FC = () => {
             </TabsList>
           </div>
           <div className="flex items-center gap-2">
+            <Button onClick={() => setIsSearchOpen(true)} variant="outline" size="sm" className="gap-2 px-2.5 font-normal text-muted-foreground" aria-label="Search" title={`Find tables, columns, queries and actions (${modifierKey}K)`}>
+              <Search className="h-4 w-4" />
+              <span className="hidden lg:inline">Search</span>
+              <kbd className="hidden rounded border bg-muted px-1.5 font-sans text-[10px] lg:inline">{modifierKey}K</kbd>
+            </Button>
             <Button onClick={() => setShowSettings(true)} variant="ghost" size="icon" title="Settings" aria-label="Open settings">
               <Settings className="h-5 w-5" />
             </Button>
@@ -455,6 +491,22 @@ export const TabbedWorkbench: React.FC = () => {
           </ErrorBoundary>
         </TabsContent>
       </Tabs>
+
+      {isSearchOpen && (
+        <SearchDialog
+          tables={catalog.tables}
+          queryTabs={queryTabs}
+          savedQueries={savedQueries ?? []}
+          actions={searchActions}
+          onShowTab={(id) => {
+            setPage('query');
+            queryTabs.select(id, true);
+          }}
+          onQueryTable={queryTable}
+          onOpenQuery={openQuery}
+          onClose={() => setIsSearchOpen(false)}
+        />
+      )}
 
       {isSaveDialogOpen && (
         <SaveQueryDialog

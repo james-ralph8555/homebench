@@ -15,7 +15,8 @@ export interface QueryTabs {
   activeTab: QueryTab;
   /** The tab whose editor takes the focus when it appears */
   focusTabId: string | null;
-  select: (id: string) => void;
+  /** Show a tab, and let its editor take the focus if asked to. */
+  select: (id: string, isFocused?: boolean) => void;
   edit: (id: string, content: string) => void;
   update: (id: string, changes: Partial<Pick<QueryTab, 'label' | 'savedQueryId'>>) => void;
   /** Open an empty tab. */
@@ -116,9 +117,8 @@ export function useQueryTabs(onSavingChange: (isPending: boolean) => void): Quer
     };
   }, [save]);
 
-  const select = useCallback((id: string) => {
-    // Arrow keys move through the tab list and must not end up in the editor
-    change((previous) => (previous.activeTabId === id ? previous : { ...previous, activeTabId: id, focusTabId: null }));
+  const select = useCallback((id: string, isFocused = false) => {
+    change((previous) => (previous.activeTabId === id ? previous : { ...previous, activeTabId: id, focusTabId: isFocused ? id : null }));
   }, [change]);
 
   const patch = useCallback((id: string, changes: Partial<QueryTab>) => {
