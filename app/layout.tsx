@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import localFont from 'next/font/local'
 import { DuckDBProvider } from '@/contexts/DuckDBContext'
 import { PRELOADED_BUNDLE } from '@/lib/duckdbConfig'
+import { OTHER_SERVERS_SCRIPT } from '@/lib/otherServers'
 import './fonts/fonts.css'
 import './critical.css'
 import './globals.css'
@@ -45,6 +46,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <head>
+        <script dangerouslySetInnerHTML={{ __html: OTHER_SERVERS_SCRIPT }} />
         {/* Starts the engine's download before any script runs. Its worker then reads it from the browser's cache. */}
         <link rel="preload" href={PRELOADED_BUNDLE.mainModule} as="fetch" type="application/wasm" crossOrigin="anonymous" />
         <link rel="preload" href={PRELOADED_BUNDLE.mainWorker} as="script" crossOrigin="anonymous" />

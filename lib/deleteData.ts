@@ -8,6 +8,7 @@ import { wipeOpfsData } from './opfsUtils';
 import { db } from './queryStore';
 import type { CatalogTable } from './schemaCatalog';
 import { quoteIdent } from './sqlText';
+import { reloadAllWindows } from './windows';
 
 /**
  * A checkpoint makes the space of deleted tables free for new ones. Only the
@@ -61,8 +62,6 @@ function referencingFirst(tables: readonly SchemaObject[], references: readonly 
   return ordered;
 }
 
-const RESET_CHANNEL = 'homebench:reset';
-
 /** Delete all tables, queries, charts and settings, and start afresh in every window. */
 export async function deleteEverything(): Promise<void> {
   const manager = DuckDBManager.getInstance();
@@ -73,15 +72,5 @@ export async function deleteEverything(): Promise<void> {
   localStorage.clear();
   sessionStorage.clear();
   await wipeOpfsData();
-  const channel = new BroadcastChannel(RESET_CHANNEL);
-  channel.postMessage(null);
-  channel.close();
-  window.location.reload();
-}
-
-/** Call back when another window has deleted everything. Returns a function that ends this. */
-export function watchForReset(onReset: () => void): () => void {
-  const channel = new BroadcastChannel(RESET_CHANNEL);
-  channel.onmessage = onReset;
-  return () => channel.close();
+  reloadAllWindows();
 }

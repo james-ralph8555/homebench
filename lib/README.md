@@ -21,6 +21,8 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 - `backup.ts`: Downloads the database with saved queries, charts and query tabs in the schema `homebench_backup`, and restores them when such a file is imported.
 - `persistentStorage.ts`: Asks the browser to keep the data when the disk is full.
 - `deleteData.ts`: Drops tables and gives their space back, or deletes everything in all windows.
+- `otherServers.ts`: The setting that blocks all servers but the own one. A script at the start of the page adds a content security policy, and starts workers from blobs, because browsers apply the policy of a page to no others. Tested with a real second server in `test/browser/other-servers.spec.ts`.
+- `windows.ts`: Reloads all windows together.
 - `exportUtils.ts`: Saves the full result of a query as CSV, Excel, Parquet or JSON via `COPY (...) TO`, from any tab.
 - `saveFile.ts`: Hands a file to the browser's downloads.
 - `chartQuery.ts`: What each chart type needs, suggestions for a set of columns, and the SQL behind a chart. No imports from the engine, so it is easy to test.
@@ -275,5 +277,5 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
 
 ## Notes & Caveats
 
-- All data and coordination remain entirely in‑browser; nothing is uploaded. The network is used only on request: `downloadFile` fetches an address the user entered, and DuckDB loads the extensions for JSON, Parquet and Excel from the app's own site when a query needs them. SQL can reach other servers as well, for example by reading a URL or with `INSTALL`.
+- All data and coordination remain entirely in‑browser; nothing is uploaded. The network is used only on request: `downloadFile` fetches an address the user entered, and DuckDB loads the extensions for JSON, Parquet and Excel from the app's own site when a query needs them. SQL can reach other servers as well, for example by reading a URL or with `INSTALL`, unless `otherServers.ts` blocks them.
 - Leader election uses Web Locks; control/data plane currently use `BroadcastChannel` with a simulated `MessagePort` (see multitab docs). Arrow IPC is preferred; JSON fallback is automatic on serialization failure. Write queries are serialized on the leader.

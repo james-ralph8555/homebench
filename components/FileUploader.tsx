@@ -13,6 +13,7 @@ import { findCombination, SOURCE_COLUMN, type Combination } from '@/lib/combineT
 import { ACCEPTED_FILES, dataFormat } from '@/lib/dataFormats';
 import type { ImportedTable } from '@/lib/dataImport';
 import { logger } from '@/lib/logger';
+import { isBlockingOtherServers } from '@/lib/otherServers';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { toast } from '@/lib/toast';
 import { cn, formatRowCount, toErrorMessage } from '@/lib/utils';
@@ -32,6 +33,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ imports, tables, onP
   const [address, setAddress] = useState('');
   const [dismissed, setDismissed] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isUrlBlocked = isReady && isBlockingOtherServers();
 
   // Paste files, or cells copied from a spreadsheet, anywhere on this page
   useEffect(() => {
@@ -121,13 +123,16 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ imports, tables, onP
                 onChange={(event) => setAddress(event.target.value)}
                 placeholder="https://example.com/data.parquet"
                 inputMode="url"
+                disabled={isUrlBlocked}
                 className="h-9"
               />
               <Button type="submit" variant="secondary" disabled={!isReady || !address.trim()}>
                 <Link className="h-4 w-4" /> Import
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">Your browser downloads the file directly from that server.</p>
+            <p className="text-xs text-muted-foreground">
+              {isUrlBlocked ? 'Other servers are blocked. You can allow them in the settings.' : 'Your browser downloads the file directly from that server.'}
+            </p>
           </form>
           <div className="flex items-center justify-between gap-3">
             <div>

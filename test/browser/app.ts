@@ -151,11 +151,14 @@ const KNOWN_WARNINGS = [
 
 interface Fixtures {
   app: App;
+  /** Problems a test causes on purpose */
+  expectedProblems: RegExp | null;
 }
 
 /** Every test starts with an empty browser, and fails if a problem is logged or anything is loaded from elsewhere. */
 export const test = base.extend<Fixtures>({
-  context: async ({ browser, browserName, playwright, baseURL }, use, testInfo) => {
+  expectedProblems: [null, { option: true }],
+  context: async ({ browser, browserName, playwright, baseURL, expectedProblems }, use, testInfo) => {
     const context = browserName === 'webkit'
       // Its private windows, which tests use by default, cannot store files
       ? await playwright.webkit.launchPersistentContext(testInfo.outputPath('profile'))
@@ -176,7 +179,7 @@ export const test = base.extend<Fixtures>({
     });
     await use(context);
     await context.close();
-    expect(problems).toEqual([]);
+    expect(problems.filter((problem) => !expectedProblems?.test(problem))).toEqual([]);
   },
   app: async ({ page }, use) => {
     await use(await new App(page).open());

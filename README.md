@@ -86,6 +86,7 @@ Every query tab keeps its own results and can run while you work in another one.
 - Tables, saved queries, charts and query tabs are stored in this browser, on this device. Clearing the browser data deletes them.
 - HomeBench asks the browser to keep the data even when the disk is full. Settings shows whether it agreed.
 - `Settings` → `Backup` downloads one DuckDB database with everything: all tables and views, saved queries, the dashboard and query tabs. Import that file like any other to get them back, here or in another browser. Any DuckDB can open it as well.
+- `Settings` → `Block other servers` makes the browser refuse every request to a server other than the one of HomeBench, in all windows. The page and all queries are covered, also those of an imported database. Importing from a URL, queries that read one, and DuckDB extensions that HomeBench does not include then fail. Links still open, and an exported web page with charts still loads its chart library from Plotly when someone opens it.
 - Deleting a table gives its space back to the device. `Settings` → `Delete` removes all tables, or everything at once.
 
 ## Core Features (Implemented)
@@ -251,7 +252,7 @@ Notes:
 
 ### Browser Limitations & Compatibility
 - 4GB WebAssembly memory limit
-- Single-threaded execution wherever the browser can save the database (threads cannot share its file)
+- Single-threaded execution: DuckDB's build with threads can neither save the database nor load extensions
 - CORS required for remote data access
 - No TCP/socket connections (PostgreSQL scanner unavailable)
 - JSON object-size limits apply (`maximum_object_size`); very large JSON objects may fail to load

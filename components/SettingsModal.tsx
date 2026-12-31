@@ -12,6 +12,7 @@ import { confirmAction } from '@/lib/confirm';
 import { deleteEverything, dropAllTables } from '@/lib/deleteData';
 import { logger } from '@/lib/logger';
 import { getDatabaseFileSize, listOpfsFiles } from '@/lib/opfsUtils';
+import { blockOtherServers, isBlockingOtherServers } from '@/lib/otherServers';
 import { isStorageProtected, protectStorage } from '@/lib/persistentStorage';
 import { toast } from '@/lib/toast';
 import { formatBytes, toErrorMessage } from '@/lib/utils';
@@ -78,6 +79,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     refresh();
   };
 
+  const toggleOtherServers = async (isBlocking: boolean) => {
+    const isConfirmed = hasWriteAccess || await confirmAction({
+      title: 'Reload HomeBench?',
+      description: 'This browser does not let HomeBench store anything, so all tables are lost.',
+      action: 'Reload',
+    });
+    if (!isConfirmed) return;
+    try {
+      blockOtherServers(isBlocking);
+    } catch (error) {
+      toast({ variant: 'error', title: 'Could not save the setting', description: toErrorMessage(error) });
+    }
+  };
+
   const deleteTables = async () => {
     const isConfirmed = await confirmAction({
       title: 'Delete all tables?',
@@ -140,6 +155,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className="text-sm text-muted-foreground">
               Everything stays in this browser on this device. Nothing is uploaded, and nobody else has a copy.
             </p>
+            <Setting
+              label="Block other servers"
+              hint="Your browser then refuses to contact any server but this one. Importing from a URL and queries that read one stop working. All HomeBench windows reload."
+            >
+              {(id) => <Switch id={id} checked={isBlockingOtherServers()} onCheckedChange={(isOn) => void toggleOtherServers(isOn)} />}
+            </Setting>
             {storage && (
               <>
                 <Setting label="Database">

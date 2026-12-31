@@ -5,6 +5,7 @@ import { ChartColumn, Check, CircleSlash, Columns3, Copy, LoaderCircle, Rows3, T
 import { Button } from '@/components/ui/Button';
 import type { QueryRun, ResultView } from '@/hooks/useQueryRunner';
 import { namedColumns, toDelimited, toTextRows } from '@/lib/arrowValues';
+import { explainBlocked } from '@/lib/otherServers';
 import { affectedRows, type StatementResult } from '@/lib/scriptRunner';
 import { isSubquery, statementKeyword } from '@/lib/sqlText';
 import { toast } from '@/lib/toast';
@@ -125,6 +126,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = React.memo(({ run, isSt
             {statements.length > 1 ? `Statement ${index + 1} of ${statements.length} failed` : 'Query failed'}
           </h4>
           <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap font-mono text-xs text-red-700 dark:text-red-300">{run.error}</pre>
+          <p className="mt-2 text-sm text-red-800 empty:hidden dark:text-red-200">{explainBlocked(`${sql} ${run.error}`)}</p>
         </div>
       )}
 

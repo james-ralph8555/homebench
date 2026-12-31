@@ -13,8 +13,9 @@ import { useSchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { downloadBackup } from '@/lib/backup';
 import { confirmAction } from '@/lib/confirm';
 import { countChartsOf, followRename } from '@/lib/dashboardStore';
-import { dropTable, watchForReset } from '@/lib/deleteData';
+import { dropTable } from '@/lib/deleteData';
 import { logger } from '@/lib/logger';
+import { followReloads } from '@/lib/windows';
 import { tableNameFor } from '@/lib/dataImport';
 import { protectStorageQuietly } from '@/lib/persistentStorage';
 import { addQueryToHistory, getAllQueries, updateQuery, type SavedChart } from '@/lib/queryStore';
@@ -105,7 +106,7 @@ export const TabbedWorkbench: React.FC = () => {
     if (hasData) protectStorageQuietly().catch((error) => logger.warn('Could not ask for persistent storage:', error));
   }, [hasData]);
 
-  React.useEffect(() => watchForReset(() => window.location.reload()), []);
+  React.useEffect(followReloads, []);
 
   // Load persisted settings on mount (client only) to prevent SSR/CSR mismatches
   React.useEffect(() => {

@@ -86,7 +86,7 @@ graph TD
 - `ConfirmDialog`: Asks the questions raised with `confirmAction()` from `lib/confirm.ts`. Use it for what cannot be undone, and a toast with `Undo` for the rest.
 - `Toaster`: Renders notifications raised with `toast()` from `lib/toast.ts`.
 - `ErrorBoundary`: Keeps a failing part of the page from taking the rest along.
-- `SettingsModal`: Theme, chart settings, state of the storage, backup, and deleting data.
+- `SettingsModal`: Theme, chart settings, blocking other servers, state of the storage, backup, deleting data, and the version.
 - `InstrumentPanel`: The status bar of large screens: where the data is stored, whether it is saved, memory use, and taking the database over from another window.
 - `MemoryUsageBar`: Displays memory usage and environment details; used within `InstrumentPanel`.
 - `ExportButton`: Exports the full result of a query to CSV, Excel, Parquet or JSON.

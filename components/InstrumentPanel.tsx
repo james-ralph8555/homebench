@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { useDuckDB } from '@/contexts/DuckDBContext';
 import { useMemoryUsage } from '@/hooks/useMemoryUsage';
 import { DuckDBManager } from '@/lib/duckdbManager';
 import { getDatabaseFileSize } from '@/lib/opfsUtils';
+import { isBlockingOtherServers } from '@/lib/otherServers';
 import { toast } from '@/lib/toast';
 import { cn, formatBytes, toErrorMessage } from '@/lib/utils';
 import { MemoryUsageBar } from './MemoryUsageBar';
@@ -31,6 +33,7 @@ export const InstrumentPanel: React.FC<InstrumentPanelProps> = ({ theme, onTheme
         <div className="flex min-w-0 items-center gap-4">
           <StorageStatus />
           <SaveStatus />
+          <OtherServersStatus />
         </div>
 
         <div className="flex shrink-0 items-center gap-4">
@@ -122,6 +125,16 @@ const Status: React.FC<{ color: string; title?: string; children: React.ReactNod
     <span className="truncate font-medium">{children}</span>
   </div>
 );
+
+const OtherServersStatus: React.FC = () => {
+  const { isReady } = useDuckDB();
+  if (!isReady || !isBlockingOtherServers()) return null;
+  return (
+    <span className="flex items-center gap-1 text-muted-foreground" title="Your browser refuses to contact any server but this one. You can change that in the settings.">
+      <ShieldCheck className="h-3.5 w-3.5" /> Other servers blocked
+    </span>
+  );
+};
 
 const SaveStatus: React.FC = () => {
   const { hasWriteAccess, isReady, isSaving, isTyping, lastCommitTime } = useDuckDB();

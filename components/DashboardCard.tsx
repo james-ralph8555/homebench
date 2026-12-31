@@ -19,6 +19,7 @@ import {
 import { loadChart, type LoadedChart } from '@/lib/chartData';
 import { chartTitle, type ChartConfig, type ChartSource, type ChartWidth } from '@/lib/chartQuery';
 import type { Choice } from '@/lib/dashboardFilters';
+import { explainBlocked } from '@/lib/otherServers';
 import { buildFigure, cardFigure, markChosen, type ChartFigure } from '@/lib/plotlyTransform';
 import type { SavedChart } from '@/lib/queryStore';
 import type { CatalogTable } from '@/lib/schemaCatalog';
@@ -157,6 +158,7 @@ export const DashboardCard: React.FC<DashboardCardProps> = ({
         {error ? (
           <div role="alert" className="flex flex-col items-start justify-center gap-2 overflow-auto text-xs" style={{ minHeight: height }}>
             <p className="whitespace-pre-wrap break-words text-red-700 dark:text-red-300">{error}</p>
+            <p className="empty:hidden">{explainBlocked(`${source.kind === 'query' ? source.sql : ''} ${error}`)}</p>
             <Button variant="outline" size="sm" onClick={onEdit}>Edit chart</Button>
           </div>
         ) : figure?.number !== undefined ? (

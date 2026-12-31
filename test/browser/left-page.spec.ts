@@ -16,6 +16,16 @@ test('starts without delay after visiting another site', async ({ app, page }) =
   await app.expectQuery('SELECT * FROM numbers', [['1']]);
 });
 
+test('comes back from another site with the current settings', async ({ app, context, page }) => {
+  await page.goto(ELSEWHERE);
+  const other = await context.newPage();
+  await other.goto('/logo.png');
+  await other.evaluate(() => localStorage.setItem('blockOtherServers', 'true'));
+  await page.goBack();
+  await expect(page.getByText('Other servers blocked')).toBeVisible({ timeout: 45_000 });
+  await app.expectQuery('SELECT 1 AS n', [['1']]);
+});
+
 test('takes the database over from a window that visits another site', async ({ app, context, page }) => {
   await app.execute('CREATE TABLE numbers AS SELECT 1 AS n');
   const other = await new App(await context.newPage()).open();
