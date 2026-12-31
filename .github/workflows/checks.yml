@@ -4,13 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Before a deploy
+  workflow_call:
 
 permissions:
   contents: read
 
-# A newer commit makes the checks of the one before it pointless
+# A newer commit makes the checks of the one before it pointless, but does not stop a deploy
 concurrency:
-  group: checks-${{ github.ref }}
+  group: ${{ github.workflow }}-checks-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

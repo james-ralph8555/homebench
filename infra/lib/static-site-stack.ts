@@ -9,6 +9,7 @@ import {
   StackProps,
 } from 'aws-cdk-lib'
 import * as acm from 'aws-cdk-lib/aws-certificatemanager'
+import { OidcProviderNative, PolicyStatement, Role, WebIdentityPrincipal } from 'aws-cdk-lib/aws-iam'
 import {
   AllowedMethods,
   BehaviorOptions,
@@ -57,7 +58,7 @@ function compressedSource(directory: string): ISource {
       image: DockerImage.fromRegistry('node'),
       local: {
         tryBundle(outputDir) {
-          const script = path.resolve(process.cwd(), 'scripts/compress.js')
+          const script = path.resolve(process.cwd(), '../scripts/compress.js')
           execFileSync(process.execPath, [script, directory, outputDir], { stdio: 'inherit' })
           return true
         },
@@ -213,6 +214,33 @@ export class HomebenchSiteStack extends Stack {
       // The new page must not ask for files that are not there yet
       siteDeployment.node.addDependency(codeDeployment, duckdbDeployment)
     }
+
+    // Lets the workflow deploy.yml upload the site, and nothing else. It cannot delete files.
+    const github = new OidcProviderNative(this, 'GitHubProvider', {
+      url: 'https://token.actions.githubusercontent.com',
+      clientIds: ['sts.amazonaws.com'],
+    })
+    const deployRole = new Role(this, 'GitHubDeployRole', {
+      roleName: 'homebench-github-deploy',
+      description: 'Uploads homebench from GitHub Actions, only from the main branch',
+      assumedBy: new WebIdentityPrincipal(github.oidcProviderArn, {
+        StringEquals: {
+          'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+          'token.actions.githubusercontent.com:sub': 'repo:james-ralph8555/homebench:ref:refs/heads/main',
+        },
+      }),
+      maxSessionDuration: Duration.hours(1),
+    })
+    deployRole.addToPolicy(new PolicyStatement({ actions: ['s3:ListBucket'], resources: [siteBucket.bucketArn] }))
+    deployRole.addToPolicy(new PolicyStatement({ actions: ['s3:PutObject'], resources: [siteBucket.arnForObjects('*')] }))
+    deployRole.addToPolicy(new PolicyStatement({
+      actions: ['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'],
+      resources: [distribution.distributionArn],
+    }))
+
+    new CfnOutput(this, 'DeployRoleArn', {
+      value: deployRole.roleArn,
+    })
 
     new CfnOutput(this, 'BucketName', {
       value: siteBucket.bucketName,

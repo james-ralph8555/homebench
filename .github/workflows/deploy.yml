@@ -1,0 +1,53 @@
+# Puts the current commit of main online: Actions -> Deploy -> Run workflow.
+# It runs all checks first, and uploads the very files they were run on.
+name: Deploy
+
+on:
+  workflow_dispatch:
+  # Only to try it out, removed again right after
+  push:
+    branches: [main]
+    paths: [.github/workflows/deploy.yml]
+
+permissions:
+  contents: read
+
+# One after the other
+concurrency:
+  group: deploy
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  # The only job with access to AWS, so it installs no packages, and names actions by their commit
+  deploy:
+    name: Sign and upload
+    needs: checks
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: site
+          path: out
+      # Proves for each file which commit and workflow it comes from
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/**
+      # The role is part of infra/, and only for workflows on main
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::127659835464:role/homebench-github-deploy
+          aws-region: us-east-1
+      - run: scripts/deploy-site.sh homebenchsitestack-sitebucket397a1860-4yuiszeyo5bt E1CQWX95GYDU7Z
