@@ -19,6 +19,8 @@ const expectShown = (expected: string[]) => vi.waitFor(() => expect(names()).toE
 
 beforeEach(async () => {
   await db.savedCharts.clear();
+  // The charts of the test before can have the same names
+  shown = [];
   const stop = watchCharts((charts) => { shown = charts; }, (error) => { throw error; });
   await addCharts(['a', 'b', 'c', 'd'].map(chart));
   await expectShown(['a', 'b', 'c', 'd']);
