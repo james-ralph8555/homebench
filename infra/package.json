@@ -8,7 +8,6 @@
     "cdk": "cdk",
     "synth": "cdk synth",
     "deploy": "cdk deploy",
-    "deploy:site": "npm run deploy -- HomebenchSiteStack",
     "destroy": "cdk destroy"
   },
   "devDependencies": {

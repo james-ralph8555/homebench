@@ -1,13 +1,4 @@
-import {
-  AssetHashType,
-  CfnOutput,
-  DockerImage,
-  Duration,
-  RemovalPolicy,
-  Size,
-  Stack,
-  StackProps,
-} from 'aws-cdk-lib'
+import { CfnOutput, Duration, RemovalPolicy, Stack, StackProps } from 'aws-cdk-lib'
 import * as acm from 'aws-cdk-lib/aws-certificatemanager'
 import { OidcProviderNative, PolicyStatement, Role, WebIdentityPrincipal } from 'aws-cdk-lib/aws-iam'
 import {
@@ -32,10 +23,6 @@ import {
   BucketEncryption,
   HttpMethods,
 } from 'aws-cdk-lib/aws-s3'
-import { BucketDeployment, CacheControl, ISource, Source } from 'aws-cdk-lib/aws-s3-deployment'
-import { execFileSync } from 'child_process'
-import { existsSync } from 'fs'
-import path from 'path'
 import { Construct } from 'constructs'
 
 export interface HomebenchSiteStackProps extends StackProps {
@@ -43,45 +30,10 @@ export interface HomebenchSiteStackProps extends StackProps {
   certificateArn?: string
 }
 
-/** For files whose address contains a version or a hash, so that their content never changes */
-const KEEP_FOR_GOOD = CacheControl.fromString('public, max-age=31536000, immutable')
-
-/**
- * The files of a directory, compressed with Brotli but under their own names.
- * That takes one or two minutes; CDK keeps the result in cdk.out until the files change.
- */
-function compressedSource(directory: string): ISource {
-  return Source.asset(directory, {
-    assetHashType: AssetHashType.SOURCE,
-    bundling: {
-      // Required by CDK, but never pulled: the local step does the work
-      image: DockerImage.fromRegistry('node'),
-      local: {
-        tryBundle(outputDir) {
-          const script = path.resolve(process.cwd(), '../scripts/compress.js')
-          execFileSync(process.execPath, [script, directory, outputDir], { stdio: 'inherit' })
-          return true
-        },
-      },
-    },
-  })
-}
-
+/** Where the site is. Its files come from the workflow deploy.yml, which runs scripts/deploy-site.sh. */
 export class HomebenchSiteStack extends Stack {
   constructor(scope: Construct, id: string, props: HomebenchSiteStackProps = {}) {
     super(scope, id, props)
-
-    const contextDist = this.node.tryGetContext('distPath') as string | undefined
-    const defaultDist = path.resolve(process.cwd(), '../out')
-    const distPath = contextDist ?? defaultDist
-
-    const hasDist = existsSync(distPath)
-    if (!hasDist) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `Static export not found at: ${distPath}. Skipping asset deployment for HomebenchSiteStack. Build with 'npm run build' or pass '-c distPath=/abs/path' when deploying this stack.`,
-      )
-    }
 
     const { domainName, certificateArn } = props
     if (!domainName || !certificateArn) {
@@ -175,45 +127,6 @@ export class HomebenchSiteStack extends Stack {
       ),
       domainNames: [domainName],
     })
-
-    if (hasDist) {
-      const uploadSettings = {
-        destinationBucket: siteBucket,
-        memoryLimit: 2048,
-        ephemeralStorageSize: Size.mebibytes(2048),
-      }
-
-      // Neither of these removes files of earlier versions: windows that are still open load them when needed
-      const codeDeployment = new BucketDeployment(this, 'DeployCode', {
-        ...uploadSettings,
-        sources: [Source.asset(path.join(distPath, '_next/static'))],
-        destinationKeyPrefix: '_next/static',
-        cacheControl: [KEEP_FOR_GOOD],
-        prune: false,
-      })
-      const duckdbDeployment = new BucketDeployment(this, 'DeployDuckdbAssets', {
-        ...uploadSettings,
-        // CloudFront compresses files of up to 10 MB, and the engine has more than 30.
-        // At that size, browsers may not even cache it.
-        sources: [compressedSource(path.join(distPath, 'duckdb'))],
-        contentEncoding: 'br',
-        destinationKeyPrefix: 'duckdb',
-        cacheControl: [KEEP_FOR_GOOD],
-        prune: false,
-      })
-
-      const siteDeployment = new BucketDeployment(this, 'DeployWithInvalidation', {
-        ...uploadSettings,
-        sources: [Source.asset(distPath, { exclude: ['duckdb', '_next/static'] })],
-        exclude: ['duckdb/*', '_next/static/*'],
-        distribution,
-        distributionPaths: ['/*'],
-        cacheControl: [CacheControl.fromString('public, max-age=0, must-revalidate')],
-        prune: true,
-      })
-      // The new page must not ask for files that are not there yet
-      siteDeployment.node.addDependency(codeDeployment, duckdbDeployment)
-    }
 
     // Lets the workflow deploy.yml upload the site, and nothing else. It cannot delete files.
     const github = new OidcProviderNative(this, 'GitHubProvider', {

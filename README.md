@@ -172,28 +172,34 @@ npm run verify:site
 
 The same commit gives the same files on every computer. For that, the fonts are part of this repository, and the build fails if DuckDB's server has other extensions than the ones listed in `scripts/duckdb-extensions.sha256`.
 
-This tells you what the site gives you now. Like any website, it could give you something else tomorrow, or something else to other people. If you have to be sure, use your own build with `npm start`.
-
-### CloudFront + S3 Deployment (CDK)
-
-HomeBench now includes an AWS CDK app at `infra/` for static hosting on S3 + CloudFront.
+GitHub also signs every file it puts online. With its [command line tool](https://cli.github.com), you can check a file you got from the site without building anything. The answer names the commit and the workflow it comes from:
 
 ```bash
-# 1) Build static assets (writes to out/)
-npm run build
+gh auth login   # Once
+curl -s --compressed https://homebench.james-ralph.com -o page.html
+gh attestation verify page.html --repo james-ralph8555/homebench
+```
 
-# 2) Deploy site stack
+This tells you what the site gives you now. Like any website, it could give you something else tomorrow, or something else to other people. If you have to be sure, use your own build with `npm start`.
+
+### Deployment
+
+GitHub puts the site online: `Actions` → [`Deploy`](https://github.com/james-ralph8555/homebench/actions/workflows/deploy.yml) → `Run workflow`. It runs all checks on the current commit of `main`, signs the files they were run on, uploads them, and compares the site with them. To go back to an earlier version, revert the commits and deploy again.
+
+The bucket and CloudFront are an AWS CDK app in `infra/`, which only has to be deployed when it changes:
+
+```bash
 cd infra
 npm install
-npm run deploy:site
+npm run deploy
 ```
 
 Notes:
-- Commit and push before the build. The version in Settings links to the commit on GitHub, and says so if the build has other changes. Afterwards, `npm run verify:site` compares the site with `out/`.
+- The workflow has no key for AWS. A role in `infra/` lets it in when it runs on `main`, and can only list and upload the files of the site, and refresh the cache of CloudFront.
+- If GitHub is down, `scripts/deploy-site.sh <bucket> <distribution>` does the upload with your own access to AWS. `npm run deploy` prints both names.
 - The domain (`homebench.james-ralph.com`) and the shared `*.james-ralph.com` ACM certificate ARN live in `infra/cdk.json` context. The certificate is owned by the portfolio repo's `NextjsPortfoliositeCertificateStack`.
 - The stack refuses to synthesize without `domainName` and `certificateArn`, so a deploy cannot silently strip the custom domain.
-- Override artifact path with `-c distPath=/absolute/path/to/out` if needed.
-- `/duckdb/*` is uploaded compressed with Brotli and cached for a year. CloudFront does not compress files above 10 MB itself, and browsers may not cache the 33 MB engine uncompressed. Compressing takes a few minutes the first time and is skipped until the DuckDB version changes.
+- `/duckdb/*` is uploaded compressed with Brotli and cached for a year. CloudFront does not compress files above 10 MB itself, and browsers may not cache the 33 MB engine uncompressed.
 - `/_next/static/*` is cached for a year as well. Its files are named after their content, so a new version has new ones.
 - The page is uploaded last, and the files of earlier versions stay on the server. A window that was opened before a deploy may still need them.
 
