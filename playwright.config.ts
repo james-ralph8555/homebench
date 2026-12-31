@@ -8,8 +8,8 @@ export default defineConfig({
   testDir: 'test/browser',
   fullyParallel: true,
   forbidOnly: isCI,
-  // Starting the database takes a few seconds when several browsers do it at once
-  timeout: 60_000,
+  // Everything takes several times as long when many browsers are at work, or on slow machines
+  timeout: 120_000,
   expect: { timeout: 15_000 },
   reporter: isCI ? [['github'], ['list'], ['html', { open: 'never' }]] : 'list',
   use: {

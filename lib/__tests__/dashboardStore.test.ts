@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { addCharts, moveChart, removeChart, restoreChart, updateChart, watchCharts, type NewChart } from '../dashboardStore';
+import type { DashboardFilter } from '../dashboardFilters';
+import {
+  addCharts, changeFilters, moveChart, readFilters, removeChart, renameInCharts, restoreChart, updateChart, watchCharts, type NewChart,
+} from '../dashboardStore';
 import { db, type SavedChart } from '../queryStore';
 
 const chart = (name: string): NewChart => ({
@@ -55,5 +58,14 @@ describe('dashboardStore', () => {
     await removeChart(id);
     expect(await updateChart(id, { width: 3 })).toBe(false);
     await expectShown(['a', 'c', 'd']);
+  });
+
+  it('keeps filters that change at the same time, and lets them follow the columns of charted tables', async () => {
+    const filter = (column: string): DashboardFilter => ({ column, condition: { kind: 'numbers', min: 1 } });
+    await changeFilters(() => []);
+    await Promise.all(['units', 'price'].map((column) => changeFilters((filters) => [...filters, filter(column)])));
+    await renameInCharts({ table: 'not charted', newTable: 'not charted', columns: new Map([['units', 'other']]) });
+    await renameInCharts({ table: 'a', newTable: 'a2', columns: new Map([['units', 'pieces']]) });
+    expect(await readFilters()).toEqual([filter('pieces'), filter('price')]);
   });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Ellipsis, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import {
@@ -18,7 +18,8 @@ import {
 } from '@/components/ui/DropdownMenu';
 import { loadChart, type LoadedChart } from '@/lib/chartData';
 import { chartTitle, type ChartConfig, type ChartSource, type ChartWidth } from '@/lib/chartQuery';
-import { buildFigure, cardFigure, type ChartFigure } from '@/lib/plotlyTransform';
+import type { Choice } from '@/lib/dashboardFilters';
+import { buildFigure, cardFigure, markChosen, type ChartFigure } from '@/lib/plotlyTransform';
 import type { SavedChart } from '@/lib/queryStore';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { toErrorMessage } from '@/lib/utils';
@@ -34,9 +35,12 @@ const WIDTHS: { value: ChartWidth; label: string }[] = [
   { value: 12, label: 'Full' },
 ];
 
-/** What a card shows, or null if there are no values. */
-export function figureForCard(chart: LoadedChart, theme: 'light' | 'dark'): ChartFigure | null {
-  return chart.table.numRows > 0 ? cardFigure(buildFigure({ ...chart, theme, useWebGL: false })) : null;
+/** What a card shows, with the chosen parts standing out, or null if there are no values. */
+export function figureForCard(chart: LoadedChart, theme: 'light' | 'dark', chosen: readonly Choice[]): ChartFigure | null {
+  if (chart.table.numRows === 0) return null;
+  const figure = cardFigure(buildFigure({ ...chart, theme, useWebGL: false }));
+  if (chart.notFilteredBy.length > 0) figure.notes = [...figure.notes, `Not filtered by ${chart.notFilteredBy.join(' or ')}`];
+  return markChosen(figure, chosen);
 }
 
 interface DashboardCardProps {
@@ -44,6 +48,12 @@ interface DashboardCardProps {
   tables: readonly CatalogTable[];
   theme: 'light' | 'dark';
   maxPoints: number;
+  /** Limits its rows to those that pass */
+  filters: readonly Choice[];
+  /** What was chosen in this very chart */
+  chosen: readonly Choice[];
+  /** Has to stay the same, or all charts are drawn again */
+  onChoose: (chartId: number, choices: Choice[], isAdding: boolean) => void;
   onEdit: () => void;
   onOpenQuery: (sql: string, label: string) => void;
   onWidthChange: (width: ChartWidth) => void;
@@ -60,6 +70,9 @@ export const DashboardCard: React.FC<DashboardCardProps> = ({
   tables,
   theme,
   maxPoints,
+  filters: currentFilters,
+  chosen: currentlyChosen,
+  onChoose,
   onEdit,
   onOpenQuery,
   onWidthChange,
@@ -74,22 +87,25 @@ export const DashboardCard: React.FC<DashboardCardProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   // Every change to the dashboard brings new objects, but only a different chart needs new data
-  const definition = JSON.stringify([chart.source, chart.config]);
-  const [source, config] = useMemo(() => JSON.parse(definition) as [ChartSource, ChartConfig], [definition]);
+  const definition = JSON.stringify([chart.source, chart.config, currentFilters]);
+  const [source, config, filters] = useMemo(() => JSON.parse(definition) as [ChartSource, ChartConfig, Choice[]], [definition]);
+  const choice = JSON.stringify(currentlyChosen);
+  const chosen = useMemo(() => JSON.parse(choice) as Choice[], [choice]);
 
   useEffect(() => {
     let isCurrent = true;
     setIsLoading(true);
     setError(null);
-    loadChart(source, config, tables, maxPoints).then(
+    loadChart(source, config, tables, maxPoints, filters).then(
       (result) => { if (isCurrent) setLoaded(result); },
       // Without the excerpt of the SQL, which a card is too narrow for
       (e: unknown) => { if (isCurrent) setError(toErrorMessage(e).split(/\n+LINE \d+:/)[0]); }
     ).finally(() => { if (isCurrent) setIsLoading(false); });
     return () => { isCurrent = false; };
-  }, [source, config, tables, maxPoints]);
+  }, [source, config, filters, tables, maxPoints]);
 
-  const figure = useMemo(() => loaded && figureForCard(loaded, theme), [loaded, theme]);
+  const figure = useMemo(() => loaded && figureForCard(loaded, theme, chosen), [loaded, theme, chosen]);
+  const choose = useCallback((choices: Choice[], isAdding: boolean) => onChoose(chart.id, choices, isAdding), [onChoose, chart.id]);
   const title = config.title || chartTitle(config);
   const height = config.type === 'number' ? 64 : 280;
 
@@ -146,11 +162,13 @@ export const DashboardCard: React.FC<DashboardCardProps> = ({
         ) : figure?.number !== undefined ? (
           <p className="flex items-center text-2xl font-semibold tabular-nums sm:text-3xl" style={{ minHeight: height }}>{figure.number}</p>
         ) : figure ? (
-          <PlotlyChart figure={figure} height={height} hasToolbar={false} />
+          <PlotlyChart figure={figure} height={height} hasToolbar={false} onChoose={choose} />
         ) : isLoading ? (
           <div className="animate-pulse rounded-md bg-muted/40" style={{ height }} />
         ) : (
-          <p className="flex items-center justify-center text-sm text-muted-foreground" style={{ minHeight: height }}>No values to show</p>
+          <p className="flex items-center justify-center text-sm text-muted-foreground" style={{ minHeight: height }}>
+            {filters.length > 0 ? 'Nothing passes the filters' : 'No values to show'}
+          </p>
         )}
       </div>
       {!error && figure?.notes.map((note) => <p key={note} className="truncate text-xs text-muted-foreground" title={note}>{note}</p>)}

@@ -116,7 +116,7 @@ export const Visualization: React.FC<VisualizationProps> = ({
     let isCurrent = true;
     setError(null);
     executeReadQuery(sql).then(
-      (table) => { if (isCurrent) setChart({ sql, table: table as ArrowTable, config: queriedConfig, columns: queriedColumns }); },
+      (table) => { if (isCurrent) setChart({ sql, table: table as ArrowTable, config: queriedConfig, columns: queriedColumns, notFilteredBy: [] }); },
       (e: unknown) => { if (isCurrent) setError(toErrorMessage(e)); }
     );
     return () => { isCurrent = false; };

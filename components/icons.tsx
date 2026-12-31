@@ -1,4 +1,9 @@
 import React from 'react';
+import { Braces, CalendarDays, Hash, Type, type LucideIcon } from 'lucide-react';
+import type { ColumnKind } from '@/lib/chartQuery';
+
+/** What a column holds, in lists of columns */
+export const KIND_ICONS: Record<ColumnKind, LucideIcon> = { numeric: Hash, datetime: CalendarDays, category: Type, other: Braces };
 
 type IconProps = React.SVGProps<SVGSVGElement> & { size?: number };
 

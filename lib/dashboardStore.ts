@@ -1,8 +1,9 @@
-/** The charts of the dashboard, kept in IndexedDB. */
+/** The charts of the dashboard and its filters, kept in IndexedDB. */
 
 import { liveQuery } from 'dexie';
 import type { ChartConfig, ChartSource } from './chartQuery';
-import { db, type SavedChart } from './queryStore';
+import type { DashboardFilter } from './dashboardFilters';
+import { db, getPreference, setPreference, type SavedChart } from './queryStore';
 
 export type NewChart = Omit<SavedChart, 'id' | 'position'>;
 
@@ -56,6 +57,15 @@ export async function restoreChart(chart: SavedChart): Promise<void> {
   await db.savedCharts.put(chart);
 }
 
+const FILTERS_KEY = 'dashboardFilters';
+
+/** The filters that apply to all charts. */
+export const readFilters = () => getPreference<DashboardFilter[]>(FILTERS_KEY, []);
+
+export async function changeFilters(change: (filters: DashboardFilter[]) => DashboardFilter[]): Promise<void> {
+  await db.transaction('rw', db.preferences, async () => setPreference(FILTERS_KEY, change(await readFilters())));
+}
+
 /** How many charts show a table directly. Queries may read it as well. */
 export async function countChartsOf(table: string): Promise<number> {
   return db.savedCharts.filter(({ source }) => source.kind === 'table' && source.name === table).count();
@@ -81,9 +91,11 @@ export function followRename<T extends { source: ChartSource | null; config: Cha
   return { ...chart, source: { kind: 'table', name: newTable }, config };
 }
 
-/** Let the charts of the dashboard follow a renamed table. */
+/** Let the charts of the dashboard follow a renamed table, and its filters follow the columns of a table they apply to. */
 export async function renameInCharts(rename: TableRename): Promise<void> {
+  const isCharted = await countChartsOf(rename.table) > 0;
   await db.savedCharts.toCollection().modify((chart, ref) => {
     ref.value = followRename(chart, rename);
   });
+  if (isCharted) await changeFilters((filters) => filters.map((filter) => ({ ...filter, column: rename.columns.get(filter.column) ?? filter.column })));
 }

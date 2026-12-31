@@ -10,6 +10,7 @@ import {
   type ChartConfig,
   type ChartSource,
 } from './chartQuery';
+import { filterSource, type Choice } from './dashboardFilters';
 import { executeReadQuery } from './durableOperations';
 import type { CatalogTable } from './schemaCatalog';
 import { quoteIdent } from './sqlText';
@@ -25,7 +26,12 @@ export interface LoadedChart {
   table: ArrowTable;
   config: ChartConfig;
   columns: ChartColumn[];
+  /** The columns of filters that do not apply to it */
+  notFilteredBy: string[];
 }
+
+/** Results to keep for one state of the data. Every change of a filter adds one per chart. */
+const MAX_RESULTS = 300;
 
 /**
  * Results for one state of the data. The `tables` of the catalog stand for it: they
@@ -42,6 +48,7 @@ function readOnce(sql: string, tables: readonly CatalogTable[]): Promise<ArrowTa
 
   const result = executeReadQuery(sql) as Promise<ArrowTable>;
   cache.set(sql, result);
+  if (cache.size > MAX_RESULTS) cache.delete(cache.keys().next().value!);
   // It may work the next time, for example once another tab has opened the database
   result.catch(() => cache.delete(sql));
   return result;
@@ -76,19 +83,23 @@ export async function profileSource(source: ChartSource, tables: readonly Catalo
   };
 }
 
-/** Read the rows of a saved chart, whose source may have changed since. */
+/** Read the rows of a saved chart, whose source may have changed since, as far as they pass the filters. */
 export async function loadChart(
   source: ChartSource,
   config: ChartConfig,
   tables: readonly CatalogTable[],
-  maxPoints: number
+  maxPoints: number,
+  filters: readonly Choice[] = []
 ): Promise<LoadedChart> {
   if (source.kind === 'table' && !tables.some(({ name }) => name === source.name)) {
     throw new Error(`The table "${source.name}" no longer exists.`);
   }
-  const { columns } = await profileSource(source, tables);
-  const missing = findMissingField(config, columns);
+  const { columns: allColumns } = await profileSource(source, tables);
+  const missing = findMissingField(config, allColumns);
   if (missing) throw new Error(`The column "${config[missing.field]}" no longer exists or has another type.`);
-  const sql = buildChartQuery(source, config, columns, maxPoints);
-  return { sql, table: await readOnce(sql, tables), config, columns };
+  const { source: filtered, notFilteredBy } = filterSource(source, allColumns, filters);
+  // Fewer rows can mean finer time buckets
+  const { columns } = await profileSource(filtered, tables);
+  const sql = buildChartQuery(filtered, config, columns, maxPoints);
+  return { sql, table: await readOnce(sql, tables), config, columns, notFilteredBy };
 }

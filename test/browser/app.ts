@@ -107,6 +107,21 @@ export class App {
     return this.cards.filter({ has: this.page.getByRole('heading', { name: title, exact: true }) });
   }
 
+  /** What the dashboard is filtered by, like `region North` */
+  get filters(): Locator {
+    return this.page.getByRole('group', { name: 'Filters' }).getByTitle('Click to change');
+  }
+
+  /** Click somewhere in a chart, by default in the middle of one of its marks. Plotly handles the mouse in a layer above them. */
+  async clickChart(mark: Locator, { x, y } = { x: 0.5, y: 0.5 }): Promise<void> {
+    // Charts move for as long as others are loading
+    await expect(this.page.locator('.animate-pulse:visible')).toHaveCount(0);
+    // Firefox would be content with seeing a part of it
+    await mark.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const box = (await mark.boundingBox())!;
+    await this.page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+  }
+
   /** Get the file that something makes the app save. */
   async download(action: () => Promise<void>): Promise<Download> {
     const [download] = await Promise.all([this.page.waitForEvent('download'), action()]);

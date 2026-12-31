@@ -1,8 +1,11 @@
 /** Turns the result of a chart query (see `lib/chartQuery.ts`) into a Plotly figure. */
 
 import type { Table as ArrowTable } from 'apache-arrow';
-import type { Data, Layout, LayoutAxis } from 'plotly.js';
-import { AGGREGATE_LABELS, chartTitle, measureLabel, type ChartColumn, type ChartConfig } from './chartQuery';
+import type { Data, Layout, LayoutAxis, PieData, PlotData, Shape } from 'plotly.js';
+import {
+  AGGREGATE_LABELS, chartTitle, measureLabel, resolveSeriesGrain, resolveTimeGrain, type ChartColumn, type ChartConfig,
+} from './chartQuery';
+import { choiceOf, overlaps, type Choice } from './dashboardFilters';
 
 export interface ChartFigure {
   data: Data[];
@@ -11,6 +14,11 @@ export interface ChartFigure {
   notes: string[];
   /** The text of a number chart, for places that show it without Plotly */
   number?: string;
+  /**
+   * The rows behind a mark: a bar, a slice, or a point of a line. Empty for those that
+   * stand for no particular ones. Cells of a heatmap are counted row by row.
+   */
+  choicesAt?: (trace: number, point: number) => Choice[];
 }
 
 interface FigureOptions {
@@ -39,18 +47,21 @@ export const CHART_THEMES = {
 /** SVG handles this many marks well; beyond it WebGL is worth its lower image quality */
 const WEBGL_MIN_POINTS = 2000;
 
+/** Stands for missing values */
+const MISSING = '(none)';
+
 const cells = (table: ArrowTable, name: string): Cell[] => {
   const vector = table.getChild(name);
   return vector ? Array.from({ length: table.numRows }, (_, i): Cell => vector.get(i)) : [];
 };
-const label = (value: Cell): Cell => value ?? '(none)';
+const label = (value: Cell): Cell => value ?? MISSING;
 const count = (n: number): string => n.toLocaleString('en-US');
 const compareCells = (a: Cell, b: Cell): number =>
   typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
 
 export function buildFigure({ table, config, columns, theme, useWebGL }: FigureOptions): ChartFigure {
   const colors = CHART_THEMES[theme];
-  const { data, layout, notes, number } = buildTraces(table, config, columns, useWebGL);
+  const { data, layout, ...rest } = buildTraces(table, config, columns, useWebGL);
   const axisStyle: Partial<LayoutAxis> = {
     gridcolor: colors.grid,
     zerolinecolor: colors.line,
@@ -62,9 +73,8 @@ export function buildFigure({ table, config, columns, theme, useWebGL }: FigureO
     ? { spikecolor: colors.line, spikethickness: 1, spikedash: 'solid' }
     : {};
   return {
+    ...rest,
     data,
-    notes,
-    number,
     layout: {
       title: { text: config.title || chartTitle(config), x: 0.02, xanchor: 'left', font: { size: 16 } },
       font: { family: 'Inter, system-ui, sans-serif', size: 12, color: colors.text },
@@ -96,12 +106,65 @@ export function cardFigure(figure: ChartFigure): ChartFigure {
   };
 }
 
+const FADED = 0.3;
+
+/** How a faded color looks on a background. Plotly picks the color of the text on it, for which it has to be a solid one. */
+function fadeColor(color: string, background: string): string {
+  const channel = (hex: string, i: number) => parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
+  const mixed = [0, 1, 2].map((i) => Math.round(FADED * channel(color, i) + (1 - FADED) * channel(background, i)));
+  return `#${mixed.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** The same figure with everything faded that has nothing to do with these choices, which were made in it. */
+export function markChosen(figure: ChartFigure, chosen: readonly Choice[]): ChartFigure {
+  const { choicesAt, data, layout } = figure;
+  if (!choicesAt || chosen.length === 0) return figure;
+  const isChosen = (trace: number, point: number) => {
+    const choices = choicesAt(trace, point);
+    return chosen.every(({ column, condition }) => choices.some((choice) => choice.column === column && overlaps(condition, choice.condition)));
+  };
+  const background = layout.plot_bgcolor as string;
+  const overlays: Data[] = [];
+  const chosenOfLines = new Set<Cell>();
+
+  const marked = data.map((trace, i): Data => {
+    const { type, marker } = trace as Partial<PlotData>;
+    const x = ((trace as Partial<PlotData>).x ?? []) as Cell[];
+    switch (type) {
+      case 'bar':
+        return { ...trace, marker: { ...marker, opacity: x.map((_, point) => (isChosen(i, point) ? 1 : FADED)) } } as Data;
+      case 'scatter':
+        x.forEach((value, point) => { if (isChosen(i, point)) chosenOfLines.add(value); });
+        return trace;
+      case 'pie': {
+        const { colors = [] } = (trace as Partial<PieData>).marker ?? {};
+        return { ...trace, marker: { ...marker, colors: (colors as string[]).map((color, point) => (isChosen(i, point) ? color : fadeColor(color, background))) } } as Data;
+      }
+      case 'heatmap': {
+        const { y, z } = trace as { y: unknown[]; z: unknown[][] };
+        const cover = z.map((row, r) => row.map((_, c) => (isChosen(i, r * row.length + c) ? null : 1)));
+        overlays.push({ type: 'heatmap', x, y, z: cover, colorscale: [[0, background], [1, background]], opacity: 1 - FADED, showscale: false, hoverinfo: 'skip' } as Data);
+        return trace;
+      }
+      default:
+        return { ...trace, opacity: isChosen(i, 0) ? 1 : FADED } as Data;
+    }
+  });
+  // Lines go on, so what was chosen of them gets a background: from the first to the last, or each category
+  const xs = [...chosenOfLines].sort(compareCells);
+  const spans = layout.xaxis?.type === 'category' ? xs.map((x) => [x, x]) : xs.length > 0 ? [[xs[0], xs[xs.length - 1]]] : [];
+  const shapes = spans.map(([x0, x1]): Partial<Shape> => ({
+    type: 'rect', layer: 'below', xref: 'x', yref: 'paper', x0: x0!, x1: x1!, y0: 0, y1: 1, fillcolor: fadeColor(OTHER_COLOR, background), line: { width: 2, color: OTHER_COLOR },
+  }));
+  return { ...figure, data: [...marked, ...overlays], layout: shapes.length > 0 ? { ...layout, shapes } : layout };
+}
+
 function buildTraces(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[], useWebGL: boolean): ChartFigure {
   switch (config.type) {
     case 'number':
       return numberFigure(table);
     case 'pie':
-      return pieFigure(table, config);
+      return pieFigure(table, config, columns);
     case 'histogram':
       return histogramFigure(table, config, columns);
     case 'box':
@@ -175,14 +238,15 @@ function splitSeries(table: ArrowTable): Series[] {
 
 function groupedFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[], useWebGL: boolean): ChartFigure {
   const xColumn = columns.find(({ name }) => name === config.x);
-  const xs = cells(table, 'x').map(label);
+  const xValues = cells(table, 'x');
+  const xs = xValues.map(label);
   const ys = cells(table, 'y');
   const groups: Series[] = config.series
     ? splitSeries(table)
     : [{ name: measureLabel(config), value: null, rows: xs.map((_, row) => row), isMerged: false }];
-  const seriesKind = columns.find(({ name }) => name === config.series)?.kind;
+  const seriesColumn = columns.find(({ name }) => name === config.series);
   // Categories go by size, dates and numbers have an order of their own
-  if (seriesKind !== 'category') groups.sort((a, b) => Number(a.isMerged) - Number(b.isMerged) || compareCells(a.value, b.value));
+  if (seriesColumn?.kind !== 'category') groups.sort((a, b) => Number(a.isMerged) - Number(b.isMerged) || compareCells(a.value, b.value));
   const isBar = config.type === 'bar';
   const isStacked = config.stacked && groups.length > 1;
   const isHorizontal = isBar && config.horizontal;
@@ -220,9 +284,19 @@ function groupedFigure(table: ArrowTable, config: ChartConfig, columns: readonly
     notes.push(`Showing the ${named} largest of ${count(seriesTotal)} values of ${config.series}${named < groups.length ? ', the rest as Other' : ''}`);
   }
 
+  const xGrain = xColumn && resolveTimeGrain(config, xColumn);
+  const seriesGrain = seriesColumn && resolveSeriesGrain(config, seriesColumn);
   return {
     data,
     notes,
+    choicesAt: (trace, point) => {
+      const { rows, value, isMerged } = groups[trace];
+      return [
+        ...(xColumn && xGrain ? [choiceOf(xColumn, xGrain, xValues[rows[point]])] : []),
+        // The pointer is over all lines of a chart at once
+        ...(isBar && seriesColumn && seriesGrain && !isMerged ? [choiceOf(seriesColumn, seriesGrain, value)] : []),
+      ];
+    },
     layout: {
       // Unlike 'stack', this puts negative values below the axis instead of on top of others
       barmode: isStacked ? 'relative' : 'group',
@@ -234,9 +308,11 @@ function groupedFigure(table: ArrowTable, config: ChartConfig, columns: readonly
   };
 }
 
-function pieFigure(table: ArrowTable, config: ChartConfig): ChartFigure {
+function pieFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[]): ChartFigure {
+  const xColumn = columns.find(({ name }) => name === config.x);
+  const values = cells(table, 'x');
   const merged = cells(table, 'merged');
-  const labels = cells(table, 'x').map((value, row) => (merged[row] === null ? label(value) : `Other (${count(Number(merged[row]))})`));
+  const labels = values.map((value, row) => (merged[row] === null ? label(value) : `Other (${count(Number(merged[row]))})`));
   const excluded = Number(cells(table, 'excluded')[0] ?? 0);
   return {
     data: [{
@@ -253,6 +329,7 @@ function pieFigure(table: ArrowTable, config: ChartConfig): ChartFigure {
     }],
     layout: { showlegend: config.showLegend ?? false },
     notes: excluded > 0 ? [`Leaving out ${count(excluded)} values of ${config.x} without a positive ${measureLabel(config)}`] : [],
+    choicesAt: (_trace, point) => (xColumn && merged[point] === null ? [choiceOf(xColumn, resolveTimeGrain(config, xColumn), values[point])] : []),
   };
 }
 
@@ -284,46 +361,57 @@ function histogramFigure(table: ArrowTable, config: ChartConfig, columns: readon
       yaxis: { title: { text: config.yTitle || AGGREGATE_LABELS.count }, type: config.logScale ? 'log' : 'linear' },
     },
     notes: [],
+    choicesAt: (_trace, point) => {
+      // The first bin also has everything below it
+      const below = point > 0 ? uppers[point - 1] : undefined;
+      const lower = below === undefined ? {} : isInteger ? { min: below + 1 } : { above: below };
+      return [{ column: config.x!, condition: { kind: 'numbers', ...lower, max: uppers[point] } }];
+    },
   };
 }
 
 function boxFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[]): ChartFigure {
-  const xs = cells(table, 'x').map(label);
+  const xValues = cells(table, 'x');
+  const xs = xValues.map(label);
   const xColumn = columns.find(({ name }) => name === config.x);
   const total = Number(cells(table, 'x_total')[0] ?? 0);
-  const trace = {
-    type: 'box' as const,
-    name: config.y,
-    x: xs,
-    q1: cells(table, 'q1'),
-    median: cells(table, 'q2'),
-    q3: cells(table, 'q3'),
-    mean: cells(table, 'mean'),
-    lowerfence: cells(table, 'lower'),
-    upperfence: cells(table, 'upper'),
-  };
+  const [q1, median, q3, mean, lowerfence, upperfence] = ['q1', 'q2', 'q3', 'mean', 'lower', 'upper'].map((name) => cells(table, name));
   return {
-    data: [trace],
+    // The boxes of one trace would all have the same look, and clicks on them would not tell which one
+    data: xs.map((x, row) => ({
+      type: 'box',
+      name: config.y,
+      hoverinfo: 'x+y',
+      line: { color: PALETTE[0] },
+      x: [x],
+      q1: [q1[row]],
+      median: [median[row]],
+      q3: [q3[row]],
+      mean: [mean[row]],
+      lowerfence: [lowerfence[row]],
+      upperfence: [upperfence[row]],
+    }) as Data),
     layout: {
       showlegend: false,
       xaxis: config.x ? dimensionAxis(xColumn, xs, config.xTitle || config.x) : { visible: false },
       yaxis: { title: { text: config.yTitle || config.y }, type: config.logScale ? 'log' : 'linear' },
     },
     notes: total > xs.length ? [`Showing the ${count(xs.length)} most frequent of ${count(total)} values of ${config.x}`] : [],
+    choicesAt: (trace) => (xColumn ? [choiceOf(xColumn, resolveTimeGrain(config, xColumn), xValues[trace])] : []),
   };
 }
 
 function heatmapFigure(table: ArrowTable, config: ChartConfig, columns: readonly ChartColumn[]): ChartFigure {
+  const [xColumn, seriesColumn] = [config.x, config.series].map((name) => columns.find((column) => column.name === name));
   // Categories stay in the query's order; dates and numbers go in their own
-  const axisValues = (values: Cell[], name: string | undefined): Cell[] => {
+  const axisValues = (values: Cell[], column: ChartColumn | undefined): Cell[] => {
     const unique = [...new Set(values)];
-    const kind = columns.find((column) => column.name === name)?.kind;
-    return kind === 'category' ? unique : unique.sort(compareCells);
+    return column?.kind === 'category' ? unique : unique.sort(compareCells);
   };
   const xs = cells(table, 'x').map(label);
   const series = cells(table, 'series').map(label);
-  const xValues = axisValues(xs, config.x);
-  const yValues = axisValues(splitSeries(table).map(({ value }) => label(value)), config.series);
+  const xValues = axisValues(xs, xColumn);
+  const yValues = axisValues(splitSeries(table).map(({ value }) => label(value)), seriesColumn);
   const columnOf = new Map(xValues.map((value, i) => [value, i]));
   const rowOf = new Map(yValues.map((value, i) => [value, i]));
   const z: Cell[][] = yValues.map(() => xValues.map(() => null));
@@ -353,6 +441,14 @@ function heatmapFigure(table: ArrowTable, config: ChartConfig, columns: readonly
       yaxis: { title: { text: config.yTitle || config.series }, type: 'category', autorange: 'reversed' },
     },
     notes,
+    choicesAt: (_trace, point) => {
+      const [row, column] = [Math.floor(point / xValues.length), point % xValues.length];
+      const unlabel = (value: Cell) => (value === MISSING ? null : value);
+      return [
+        ...(xColumn ? [choiceOf(xColumn, resolveTimeGrain(config, xColumn), unlabel(xValues[column]))] : []),
+        ...(seriesColumn ? [choiceOf(seriesColumn, resolveSeriesGrain(config, seriesColumn), unlabel(yValues[row]))] : []),
+      ];
+    },
   };
 }
 

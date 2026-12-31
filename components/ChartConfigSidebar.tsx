@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Braces, CalendarDays, ChevronLeft, ChevronRight, Hash, Type, type LucideIcon } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/Label';
@@ -20,16 +20,14 @@ import {
   type ChartColumn,
   type ChartConfig,
   type ChartSource,
-  type ColumnKind,
   type FieldSpec,
   type TimeGrain,
 } from '@/lib/chartQuery';
 import type { CatalogTable } from '@/lib/schemaCatalog';
+import { KIND_ICONS } from './icons';
 
 /** Radix Select has no empty value */
 const NONE = '__none__';
-
-const KIND_ICONS: Record<ColumnKind, LucideIcon> = { numeric: Hash, datetime: CalendarDays, category: Type, other: Braces };
 
 const TIME_GRAINS: TimeGrain[] = ['none', 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year'];
 const grainLabel = (grain: TimeGrain) => (grain === 'none' ? 'exact value' : grain);

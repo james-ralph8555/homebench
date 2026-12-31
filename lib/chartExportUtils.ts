@@ -89,8 +89,11 @@ export function chartedData({ table, config }: Pick<ExportedChart, 'table' | 'co
   });
 }
 
-/** Save all charts of a dashboard as one interactive page. Returns the file name. */
-export async function exportDashboard(cards: readonly ExportedCard[], theme: 'light' | 'dark'): Promise<string> {
+/**
+ * Save all charts of a dashboard as one interactive page. Returns the file name.
+ * @param filters - What the charts are limited to, for the page to say so
+ */
+export async function exportDashboard(cards: readonly ExportedCard[], theme: 'light' | 'dark', filters: readonly string[] = []): Promise<string> {
   const date = new Date();
   const fileName = `dashboard-${date.toISOString().slice(0, 10)}.html`;
   const { text, grid } = CHART_THEMES[theme];
@@ -110,7 +113,7 @@ export async function exportDashboard(cards: readonly ExportedCard[], theme: 'li
     .chart { height: 320px; }
     @media (max-width: 900px) { section { grid-column: 1 / -1 !important; } }
     @media print { section { break-inside: avoid; } }`,
-    body: `<header><h1>Dashboard</h1><p>${escapeHtml(date.toLocaleString())}</p></header>
+    body: `<header><h1>Dashboard</h1><p>${escapeHtml(date.toLocaleString())}</p>${filters.length > 0 ? `<p>Only ${escapeHtml(filters.join(' · '))}</p>` : ''}</header>
   <main>${cards.map(({ title, figure, width }, i) => `
     <section style="grid-column: span ${width}">
       <h2>${escapeHtml(title)}</h2>

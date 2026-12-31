@@ -1,18 +1,22 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChartColumnIcon, ChevronDown, Download, LayoutDashboard, LoaderCircle, Plus, RefreshCw, Sparkles, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/DropdownMenu';
+import { useLiveQuery } from '@/hooks/useLiveQuery';
 import type { SchemaCatalog } from '@/hooks/useSchemaCatalog';
 import { loadChart, profileSource } from '@/lib/chartData';
 import { exportDashboard } from '@/lib/chartExportUtils';
-import { chartTitle, columnKind, suggestDashboard, type ChartSource, type ChartWidth } from '@/lib/chartQuery';
-import { addCharts, moveChart, removeChart, restoreChart, updateChart, watchCharts } from '@/lib/dashboardStore';
+import { chartTitle, columnKind, suggestDashboard, type ChartColumn, type ChartSource, type ChartWidth } from '@/lib/chartQuery';
+import { chooseMark, describeCondition, filterColumns, isChosenIn, resolveLatest, type Choice, type DashboardFilter } from '@/lib/dashboardFilters';
+import { addCharts, changeFilters, moveChart, readFilters, removeChart, restoreChart, updateChart, watchCharts } from '@/lib/dashboardStore';
 import type { SavedChart } from '@/lib/queryStore';
+import type { CatalogTable } from '@/lib/schemaCatalog';
 import { toast } from '@/lib/toast';
 import { cn, toErrorMessage } from '@/lib/utils';
 import { DashboardCard, figureForCard, MAX_CARD_POINTS } from './DashboardCard';
+import { DashboardFilters } from './DashboardFilters';
 
 /** Narrow cards pair up on small screens; everything else gets the full width there. */
 const WIDTH_CLASSES: Record<ChartWidth, string> = {
@@ -23,6 +27,36 @@ const WIDTH_CLASSES: Record<ChartWidth, string> = {
 };
 
 const reportError = (title: string) => (error: unknown) => toast({ variant: 'error', title, description: toErrorMessage(error) });
+
+interface SourceColumns {
+  source: ChartSource;
+  columns: ChartColumn[];
+}
+
+/** The columns of everything that is charted, or null until they are known. Leaves out sources that cannot be read. */
+function useSourceColumns(charts: readonly SavedChart[] | null, tables: readonly CatalogTable[]): SourceColumns[] | null {
+  const [profiles, setProfiles] = useState<SourceColumns[] | null>(null);
+  const sources = JSON.stringify([...new Set(charts?.map(({ source }) => JSON.stringify(source)))]);
+
+  useEffect(() => {
+    let isCurrent = true;
+    const profiling = (JSON.parse(sources) as string[]).map(async (text) => {
+      const source = JSON.parse(text) as ChartSource;
+      return { source, columns: (await profileSource(source, tables)).columns };
+    });
+    void Promise.allSettled(profiling).then((settled) => {
+      if (isCurrent) setProfiles(settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])));
+    });
+    return () => { isCurrent = false; };
+  }, [sources, tables]);
+  return profiles;
+}
+
+/** What a chart has to limit its rows to, and what was chosen in the chart itself. */
+function filtersFor(chart: SavedChart, filters: readonly DashboardFilter[]): { filters: Choice[]; chosen: Choice[] } {
+  const isOwn = (filter: DashboardFilter) => isChosenIn(filter, chart);
+  return { filters: filters.filter((filter) => !isOwn(filter)), chosen: filters.filter(isOwn) };
+}
 
 interface DashboardProps {
   catalog: SchemaCatalog;
@@ -56,6 +90,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   useEffect(() => watchCharts(setCharts, reportError('Could not load the dashboard')), []);
 
+  const savedFilters = useLiveQuery(readFilters);
+  const profiles = useSourceColumns(charts, tables);
+  const columns = useMemo(() => filterColumns(profiles ?? []), [profiles]);
+  /** The filters in dates, or null until it is known what the latest ones are */
+  const filters = useMemo(() => {
+    if (!savedFilters || (!profiles && savedFilters.some(({ condition }) => condition.kind === 'latest'))) return null;
+    return resolveLatest(savedFilters, profiles?.map((profile) => profile.columns) ?? []);
+  }, [savedFilters, profiles]);
+
+  const updateFilters = useCallback((change: (current: DashboardFilter[]) => DashboardFilter[]) => {
+    changeFilters(change).catch(reportError('Could not change the filters'));
+  }, []);
+  const choose = useCallback((chartId: number, choices: Choice[], isAdding: boolean) => {
+    updateFilters((current) => chooseMark(current, chartId, choices, isAdding));
+  }, [updateFilters]);
+
   const run = async (kind: 'suggest' | 'export', failure: string, work: () => Promise<void>) => {
     setTask(kind);
     await work().catch(reportError(failure));
@@ -72,14 +122,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
     await addCharts(missing);
   });
 
-  const exportPage = (all: readonly SavedChart[]) => run('export', 'Could not export the dashboard', async () => {
-    const loading = all.map(async ({ source, config, width }) => {
-      const figure = figureForCard(await loadChart(source, config, tables, cardPoints), theme);
+  const exportPage = (all: readonly SavedChart[], current: readonly DashboardFilter[]) => run('export', 'Could not export the dashboard', async () => {
+    const loading = all.map(async (chart) => {
+      const { source, config, width } = chart;
+      const { filters: applied, chosen } = filtersFor(chart, current);
+      const figure = figureForCard(await loadChart(source, config, tables, cardPoints, applied), theme, chosen);
       return figure ? [{ title: config.title || chartTitle(config), figure, width }] : [];
     });
     const cards = (await Promise.all(loading.map((card) => card.catch(() => [])))).flat();
     if (cards.length === 0) throw new Error('None of the charts has anything to show.');
-    const fileName = await exportDashboard(cards, theme);
+    const fileName = await exportDashboard(cards, theme, current.map(({ column, condition }) => `${column}: ${describeCondition(condition)}`));
     const left = all.length - cards.length;
     toast({
       variant: 'success',
@@ -100,7 +152,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     );
   };
 
-  if (!charts || !catalog.isLoaded) {
+  if (!charts || !savedFilters || !filters || !catalog.isLoaded) {
     return catalog.error ? (
       <p role="alert" className="py-20 text-center text-sm text-red-700 dark:text-red-300">{catalog.error}</p>
     ) : (
@@ -164,13 +216,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <Button variant="outline" size="sm" disabled={catalog.isLoading} onClick={() => void catalog.refresh()} title="Read the data again">
             <RefreshCw className={cn('h-3.5 w-3.5', catalog.isLoading && 'animate-spin')} /> Refresh
           </Button>
-          <Button variant="outline" size="sm" disabled={task !== null} onClick={() => void exportPage(charts)} title="Save all charts as one interactive web page">
+          <Button variant="outline" size="sm" disabled={task !== null} onClick={() => void exportPage(charts, filters)} title="Save all charts as one interactive web page">
             {task === 'export' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} Export
           </Button>
           {suggestButton}
           <Button size="sm" onClick={onNewChart}><Plus className="h-3.5 w-3.5" /> New chart</Button>
         </div>
       </div>
+
+      <DashboardFilters filters={savedFilters} columns={columns} onChange={updateFilters} />
 
       <div className="grid grid-cols-12 gap-4">
         {charts.map((chart, i) => (
@@ -199,6 +253,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               tables={tables}
               theme={theme}
               maxPoints={cardPoints}
+              {...filtersFor(chart, filters)}
+              onChoose={choose}
               onEdit={() => onEditChart(chart)}
               onOpenQuery={onOpenQuery}
               onWidthChange={(width) => void updateChart(chart.id, { width }).catch(reportError('Could not resize the chart'))}

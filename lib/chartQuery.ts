@@ -332,8 +332,15 @@ export function resolveTimeGrain({ type, timeGrain }: Pick<ChartConfig, 'type' |
   return pickTimeGrain(column, type === 'line' || type === 'area' ? 400 : 40);
 }
 
-/** A datetime column as DATE or TIMESTAMP. Working in a time zone needs the ICU extension, so charts use UTC. */
-function timeSql({ name, type }: ChartColumn): string {
+const seriesLimit = (type: ChartType) => (type === 'heatmap' ? MAX_HEATMAP_ROWS : MAX_SERIES);
+
+/** The bucket width a chart uses for a datetime column it is split by. */
+export function resolveSeriesGrain({ type }: Pick<ChartConfig, 'type'>, column: ChartColumn): TimeGrain {
+  return pickTimeGrain(column, seriesLimit(type));
+}
+
+/** A datetime column as DATE or TIMESTAMP, in UTC like all times in the app. */
+export function timeSql({ name, type }: ChartColumn): string {
   if (type === 'DATE') return quoteIdent(name);
   return type.includes('TIME ZONE') ? `make_timestamp(epoch_us(${quoteIdent(name)}))` : `${quoteIdent(name)}::TIMESTAMP`;
 }
@@ -418,9 +425,9 @@ function groupedQuery(
   // Categories are ranked and cut off; dates and numbers have an axis of their own
   const isRanked = isHeatmap || x.kind === 'category';
   const xLimit = isHeatmap && x.kind !== 'category' ? MAX_HEATMAP_COLUMNS : config.limit ?? DEFAULT_LIMITS[config.type] ?? maxPoints;
-  const seriesLimit = isHeatmap ? MAX_HEATMAP_ROWS : MAX_SERIES;
+  const maxSeries = seriesLimit(config.type);
   const xSql = (isHeatmap ? labelSql : dimensionSql)(x, resolveTimeGrain(config, x));
-  const seriesSql = series && labelSql(series, pickTimeGrain(series, seriesLimit));
+  const seriesSql = series && labelSql(series, resolveSeriesGrain(config, series));
 
   let marks = 'grouped';
   const ctes = [`grouped AS MATERIALIZED (
@@ -446,9 +453,9 @@ function groupedQuery(
     const isStack = config.stacked && (config.type === 'bar' || config.type === 'area');
     const isMergeable = isStack && (config.aggregate === 'sum' || config.aggregate === 'count');
     const split = isMergeable
-      ? `SELECT ${xColumns}, CASE WHEN position <= ${seriesLimit} THEN ${marks}.series END AS series, sum(y) AS y,
-    least(position, ${seriesLimit + 1})::DOUBLE AS series_position, total::DOUBLE AS series_total,
-    CASE WHEN position > ${seriesLimit} THEN total - ${seriesLimit} END::DOUBLE AS merged`
+      ? `SELECT ${xColumns}, CASE WHEN position <= ${maxSeries} THEN ${marks}.series END AS series, sum(y) AS y,
+    least(position, ${maxSeries + 1})::DOUBLE AS series_position, total::DOUBLE AS series_total,
+    CASE WHEN position > ${maxSeries} THEN total - ${maxSeries} END::DOUBLE AS merged`
       : `SELECT ${xColumns}, ${marks}.series, y, position::DOUBLE AS series_position, total::DOUBLE AS series_total`;
     ctes.push(`series_rank AS (
   SELECT series, row_number() OVER (ORDER BY sum(y) DESC NULLS LAST, series) AS position, count(*) OVER () AS total
@@ -456,7 +463,7 @@ function groupedQuery(
 )`, `split AS MATERIALIZED (
   ${split}
   FROM ${marks} JOIN series_rank ON ${marks}.series IS NOT DISTINCT FROM series_rank.series
-  ${isMergeable ? 'GROUP BY ALL' : `WHERE position <= ${seriesLimit}`}
+  ${isMergeable ? 'GROUP BY ALL' : `WHERE position <= ${maxSeries}`}
 )`);
     marks = 'split';
   }

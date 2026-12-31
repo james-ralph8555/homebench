@@ -13,17 +13,18 @@ const read = (blob: Blob) => new Promise<string>((resolve) => {
 });
 
 describe('exportDashboard', () => {
-  it('shows markup in titles, notes and data as text', async () => {
+  it('shows markup in titles, filters, notes and data as text', async () => {
     const markup = '</script><script>alert(1)</script><img src=x onerror=alert(1)> & more';
     const plot: ChartFigure = { data: [{ type: 'bar', x: [markup], y: [1] }], layout: {}, notes: [markup] };
     await exportDashboard([
       { title: markup, figure: plot, width: 12 },
       { title: 'Count of rows', figure: { data: [], layout: {}, notes: [], number: '4.2M' }, width: 3 },
-    ], 'dark');
+    ], 'dark', [`region: ${markup}`, 'day: last 7 days']);
 
     const page = new DOMParser().parseFromString(await read(saved), 'text/html');
     expect(page.querySelector('h2')?.textContent).toBe(markup);
     expect(page.querySelector('section p')?.textContent).toBe(markup);
+    expect(page.querySelector('header p:last-child')?.textContent).toBe(`Only region: ${markup} · day: last 7 days`);
     expect(page.querySelectorAll('img')).toHaveLength(0);
     // Plotly itself, and the calls that draw the charts
     const scripts = [...page.querySelectorAll('script')];
