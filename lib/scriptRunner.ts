@@ -4,7 +4,8 @@
  */
 
 import { Table, type RecordBatch } from 'apache-arrow';
-import { isReadStatement } from './sqlText';
+import { enumsAsText, hasEnum } from './arrowValues';
+import { asSubquery, isReadStatement, isSubquery } from './sqlText';
 import { QueryCancelledError } from './multitab/types';
 import type { DuckConnection, DuckDatabase } from './types';
 
@@ -72,7 +73,15 @@ async function runStatement(connection: DuckConnection, sql: string, signal: Abo
   const start = performance.now();
   // Streaming lets an unbounded SELECT stop early. Writes have to run to the end.
   const isStreamed = isReadStatement(sql);
+  // Rows that a write returns cannot be asked for again, so they come all at once, which includes the names of ENUM values
+  if (!isStreamed && /\breturning\b/i.test(sql)) {
+    const table = await connection.query(sql);
+    const duration = performance.now() - start;
+    return { table: containsEnums(table.batches) ? enumsAsText(table.batches, table.batches[0]) : table, duration, truncated: false };
+  }
   const reader = await connection.send(sql, isStreamed);
+  // Only for results without rows: the reader forgets it at the end, and no batch has it either
+  const { schema: emptySchema } = await reader.open();
   const batches: RecordBatch[] = [];
   let rows = 0;
   let truncated = false;
@@ -86,8 +95,16 @@ async function runStatement(connection: DuckConnection, sql: string, signal: Abo
     batches.push(batch);
     rows += batch.numRows;
   }
-  return { table: new Table(reader.schema, batches), duration: performance.now() - start, truncated };
+  const duration = performance.now() - start;
+  if (containsEnums(batches) && isSubquery(sql)) {
+    // A row without any values costs nothing, and comes with the names when the query runs in one go
+    const sample = await connection.query(`SELECT result.* FROM (SELECT 1) LEFT JOIN (SELECT * FROM ${asSubquery(sql)} LIMIT 0) AS result ON true`);
+    return { table: enumsAsText(batches, sample.batches[0]), duration, truncated };
+  }
+  return { table: new Table(batches[0]?.schema ?? emptySchema, batches), duration, truncated };
 }
+
+const containsEnums = ([first]: readonly RecordBatch[]) => first !== undefined && first.schema.fields.some(({ type }) => hasEnum(type));
 
 /** Rows a CREATE TABLE AS, INSERT, UPDATE or DELETE changed; undefined when DuckDB reports none. */
 export function affectedRows(table: Table): number | undefined {

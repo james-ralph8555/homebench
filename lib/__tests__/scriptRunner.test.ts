@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { tableFromArrays, type Schema } from 'apache-arrow';
-import { openTestDatabase } from '../../test/duckdb';
+import { RecordBatchReader, tableFromArrays, tableFromIPC, type Schema } from 'apache-arrow';
+import { openTestDatabase, type TestDatabase } from '../../test/duckdb';
+import { toIpc, toTextRows } from '../arrowValues';
 import { QueryCancelledError } from '../multitab/types';
 import { RESULT_ROW_LIMIT, runScript, type StatementResult } from '../scriptRunner';
 import type { DuckDatabase } from '../types';
@@ -16,13 +17,36 @@ function fakeDatabase(batchSizes: number[], onSend: (sql: string) => void | Prom
       const read = async function* () {
         yield* batches;
       };
-      return Object.assign(read(), { schema: largest.schema as Schema });
+      const reader = Object.assign(read(), { schema: largest.schema as Schema, open: async () => reader });
+      return reader;
     }),
     cancelSent: vi.fn(async () => true),
     query: vi.fn(async () => { throw new Error('cannot rollback - no transaction is active'); }),
     close: vi.fn(async () => {}),
   };
   return { connection, db: { connect: async () => connection } as unknown as DuckDatabase };
+}
+
+/** The app's asynchronous connection on top of the in-process engine, which returns the same bytes */
+function realDatabase({ db }: TestDatabase): DuckDatabase {
+  const connect = async () => {
+    const connection = db.connect();
+    const id = connection.useUnsafe((_, handle) => handle);
+    return {
+      send: async (sql: string, allowStreamResult: boolean) => {
+        let header = db.startPendingQuery(id, sql, allowStreamResult);
+        while (header === null) header = db.pollPendingQuery(id);
+        const messages = async function* () {
+          yield header;
+          for (let batch = db.fetchQueryResults(id); batch?.length; batch = db.fetchQueryResults(id)) yield batch;
+        };
+        return RecordBatchReader.from(messages());
+      },
+      query: async (sql: string) => tableFromIPC(db.runQuery(id, sql)),
+      close: async () => connection.close(),
+    };
+  };
+  return { connect } as unknown as DuckDatabase;
 }
 
 async function run(db: DuckDatabase, statements: string[], signal = new AbortController().signal) {
@@ -48,10 +72,31 @@ describe('runScript', () => {
 
   it('reads writes to the end, however many rows they return', async () => {
     const { db, connection } = fakeDatabase([RESULT_ROW_LIMIT, RESULT_ROW_LIMIT]);
-    const [result] = await run(db, ['INSERT INTO t SELECT * FROM s RETURNING *']);
+    const [result] = await run(db, ['CREATE TABLE t AS SELECT * FROM s']);
     expect(result.table.numRows).toBe(2 * RESULT_ROW_LIMIT);
     // Not streamed, so DuckDB finishes the statement before returning anything
     expect(connection.send).toHaveBeenCalledWith(expect.any(String), false);
+  });
+
+  it('names the values of an ENUM, wherever they are', async () => {
+    const database = await openTestDatabase();
+    database.query("CREATE TYPE size AS ENUM ('small', 'large')");
+    database.query('CREATE TABLE shirts (id INTEGER, size size)');
+    const [inserted, selected, none] = await run(realDatabase(database), [
+      "INSERT INTO shirts VALUES (1, 'large'), (2, NULL) RETURNING size",
+      "SELECT size, [size, 'small'] AS list, {'a': MAP {'k': size}} AS nested, id, size FROM shirts ORDER BY id -- all of them",
+      'FROM shirts WHERE id > 2',
+    ]);
+    expect(toTextRows(inserted.table)).toEqual([{ size: 'large' }, { size: null }]);
+    // As shown in this window, and in others, which receive a copy
+    for (const table of [selected.table, tableFromIPC(toIpc(selected.table))]) {
+      expect(toTextRows(table)).toEqual([
+        { size: 'large', list: '[large, small]', nested: "{'a': {k=large}}", id: '1' },
+        { size: null, list: '[NULL, small]', nested: "{'a': {k=NULL}}", id: '2' },
+      ]);
+    }
+    // The names of the columns are all there is to show
+    expect([none.table.numRows, none.table.schema.names]).toEqual([0, ['id', 'size']]);
   });
 
   it('interrupts the running statement and skips the rest when aborted', async () => {

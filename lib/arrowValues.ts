@@ -7,7 +7,10 @@
  * name because a result can contain the same column name twice (joins).
  */
 
-import { DataType, Precision, TimeUnit, tableToIPC, type Data, type Table as ArrowTable, type Vector } from 'apache-arrow';
+import {
+  DataType, FixedSizeList, List, Map_, Precision, RecordBatch, Schema, Struct, Table, TimeUnit, Utf8, tableToIPC, vectorFromArray,
+  type Data, type Field, type Table as ArrowTable, type Vector,
+} from 'apache-arrow';
 
 /** A cell as a value that sorts and filters correctly. */
 export type CellValue = string | number | bigint | null;
@@ -250,6 +253,42 @@ function formatInterval([months, days, lowNanos, highNanos]: Int32Array): string
 function formatBinary(bytes: Uint8Array): string {
   const hex = Array.from(bytes.subarray(0, MAX_BINARY_BYTES), (byte) => `\\x${byte.toString(16).toUpperCase().padStart(2, '0')}`).join('');
   return bytes.length > MAX_BINARY_BYTES ? `${hex}… (${bytes.length.toLocaleString()} bytes)` : hex;
+}
+
+/** Whether values of this type are, or contain, those of an ENUM: positions in the list of its names. */
+export function hasEnum(type: DataType): boolean {
+  return DataType.isDictionary(type) || (type.children ?? []).some((child) => hasEnum(child.type));
+}
+
+/**
+ * Rows with the values of ENUMs as text. DuckDB-WASM sends them as positions in the
+ * list of names, but without the list when it sends rows batch by batch.
+ * @param sample - Rows of the same types that came with the names
+ */
+export function enumsAsText(batches: readonly RecordBatch[], sample: RecordBatch): ArrowTable {
+  const converted = batches.map(({ data }) => spellOut(data, sample.data) as Data<Struct>);
+  const schema = new Schema(converted[0].type.children);
+  return new Table(schema, converted.map((data) => new RecordBatch(schema, data)));
+}
+
+function spellOut(data: Data, sample: Data): Data {
+  const { type } = data;
+  if (DataType.isDictionary(type)) {
+    const names = sample.dictionary!;
+    return vectorFromArray(Array.from({ length: data.length }, (_, i) => (data.getValid(i) ? names.get(data.values[i]) : null)), new Utf8()).data[0];
+  }
+  if (!hasEnum(type)) return data;
+  const children = data.children.map((child, i) => spellOut(child, sample.children[i]));
+  const fields = (type.children as Field[]).map((field, i) => field.clone({ type: children[i].type }));
+  return data.clone(typeOf(type, fields), data.offset, data.length, data.nullCount, data.buffers, children);
+}
+
+/** The same kind of nested type with other parts. */
+function typeOf(type: DataType, fields: Field[]): DataType {
+  if (DataType.isList(type)) return new List(fields[0]);
+  if (DataType.isFixedSizeList(type)) return new FixedSizeList(type.listSize, fields[0]);
+  if (DataType.isMap(type)) return new Map_(fields[0] as Field<Struct<{ key: DataType; value: DataType }>>, type.keysSorted);
+  return new Struct(fields);
 }
 
 /** The table in Arrow's IPC format, with interval buffers in full length. */
