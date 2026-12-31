@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
@@ -10,6 +10,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['test/setup.ts'],
+    // Those run in Playwright
+    exclude: [...configDefaults.exclude, 'test/browser/**'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html'],

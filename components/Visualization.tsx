@@ -17,6 +17,7 @@ import {
 } from '@/lib/chartQuery';
 import { addCharts, updateChart } from '@/lib/dashboardStore';
 import { executeReadQuery } from '@/lib/durableOperations';
+import { canUseWebGL } from '@/lib/plotly';
 import { buildFigure } from '@/lib/plotlyTransform';
 import type { CatalogTable } from '@/lib/schemaCatalog';
 import { toast } from '@/lib/toast';
@@ -130,7 +131,7 @@ export const Visualization: React.FC<VisualizationProps> = ({
       config: isUpToDate && config ? config : chart.config,
       columns: isUpToDate ? columns : chart.columns,
       theme,
-      useWebGL,
+      useWebGL: useWebGL && canUseWebGL(),
     });
   }, [chart, isUpToDate, config, columns, theme, useWebGL]);
 
