@@ -29,6 +29,26 @@ test('shares the data between windows, and goes on when the first one closes', a
   await other.expectQuery('SELECT * FROM first UNION ALL SELECT * FROM second', [['one'], ['two']]);
 });
 
+test('starts without delay when the page before it still holds the database', async ({ context, page }) => {
+  // Chromium keeps a page in memory after someone leaves it, until another one wants its lock. It answers nothing.
+  const left = await context.newPage();
+  await left.goto('/logo.png');
+  await left.evaluate(() => new Promise<void>((hold) => {
+    void navigator.locks.request('homebench:duckdb', () => {
+      hold();
+      return new Promise<void>((leave) => {
+        new BroadcastChannel('homebench:duckdb').onmessage = ({ data }) => { if (data.type === 'connect') leave(); };
+      });
+    });
+  }));
+  // It logs a warning after waiting in vain, which fails the test
+  const app = await new App(page).open();
+  await expect(app.storageStatus).toHaveText(/^Stored in this browser/);
+  await app.execute('CREATE TABLE kept AS SELECT 1 AS n');
+  await page.reload();
+  await app.expectQuery('SELECT * FROM kept', [['1']]);
+});
+
 test('moves the database to the window that asks for it', async ({ app, context }) => {
   await app.execute('CREATE TABLE numbers AS SELECT 1 AS n');
   const other = await new App(await context.newPage()).open();

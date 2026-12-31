@@ -102,9 +102,11 @@ export async function boot(
   } else {
     logger.info('Leadership lock held by another tab - becoming client');
     // Queue first so this tab is promoted as soon as the leader goes away,
-    // even while the client connection is still being established.
+    // even while the client connection is still being established. That is common:
+    // Chromium keeps a page that was left in memory until another one wants its lock.
     queueLeadershipRequest();
     await startClient();
+    await leaderReady;
   }
 
   isInitialized = true;
@@ -257,6 +259,7 @@ async function startLeader(): Promise<void> {
   // Queries sent to the previous leader will never be answered.
   channel.postMessage({ type: 'leader_changed' } satisfies ControlMessage);
   failInflightClientQueries();
+  leaderPortFactory = null;
   disconnectClient();
 
   await leaderReady;
@@ -438,7 +441,7 @@ async function startClient(): Promise<void> {
 
   await initializeClient(requestLeaderConnection);
 
-  logger.info('Multi-tab system initialized as CLIENT');
+  if (!isLeader) logger.info('Multi-tab system initialized as CLIENT');
 }
 
 /**

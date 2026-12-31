@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_MULTITAB_CONFIG } from '../multitab/types';
 
 /** How long a stolen lock takes to arrive after its former holder noticed the loss */
 const STEAL_DELAY_MS = 30;
@@ -41,11 +42,11 @@ function createLocks() {
 }
 
 /** A tab with modules of its own, as in a separate window */
-async function openTab() {
+async function openTab(openDatabase = async () => {}) {
   vi.resetModules();
   const boot = await import('../multitab/boot');
   const client = await import('../multitab/client');
-  await boot.boot({ onBecomeLeader: async () => {}, onStepDown: async () => {} });
+  await boot.boot({ onBecomeLeader: openDatabase, onStepDown: async () => {} });
   return { ...boot, ...client };
 }
 
@@ -59,6 +60,35 @@ afterEach(() => {
   tabs.forEach((tab) => tab.cleanup());
   tabs = [];
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('starting', () => {
+  it('does not wait for the answer of a page that has gone away', async () => {
+    // Chromium keeps a page in memory after someone leaves it, until another one wants its lock
+    const channel = new BroadcastChannel(DEFAULT_MULTITAB_CONFIG.channelName);
+    void navigator.locks.request(DEFAULT_MULTITAB_CONFIG.lockName, {}, () => new Promise<void>((leave) => {
+      channel.onmessage = ({ data }) => { if (data.type === 'connect') leave(); };
+    }));
+    const warn = vi.spyOn(console, 'warn');
+    let finishOpening = () => {};
+    const openDatabase = vi.fn(() => new Promise<void>((resolve) => { finishOpening = resolve; }));
+    const onStarted = vi.fn();
+    const starting = openTab(openDatabase).then((tab) => {
+      onStarted();
+      return tab;
+    });
+
+    await vi.waitFor(() => expect(openDatabase).toHaveBeenCalled());
+    // Nothing can be queried before the database is open
+    expect(onStarted).not.toHaveBeenCalled();
+    finishOpening();
+    tabs = [await starting];
+    channel.close();
+    expect(tabs[0].getMultiTabState().isLeader).toBe(true);
+    // As it does after waiting in vain
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
 
 describe('taking control', () => {

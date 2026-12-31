@@ -28,6 +28,8 @@ import { toErrorMessage } from '@/lib/utils';
 
 let port: MessagePort | null = null;
 let connectionRequestor: ((callback: (port: MessagePort) => void) => void) | null = null;
+/** Ends the attempt to connect that is still waiting for an answer */
+let endAttempt: (() => void) | null = null;
 let inflightQueries = new Map<string, PendingQuery>();
 let isReconnecting = false;
 let reconnectAttempts = 0;
@@ -53,7 +55,7 @@ export async function initializeClient(
   
   try {
     await attemptConnection();
-    logger.info('Client connection initialized');
+    if (port) logger.info('Client connection initialized');
   } catch (error) {
     logger.warn('Client connection failed, using fallback mode:', error);
     // For now, just continue without a real connection
@@ -73,6 +75,10 @@ async function attemptConnection(): Promise<void> {
     const timeout = setTimeout(() => {
       reject(new LeaderConnectionError('Connection timeout'));
     }, 5000);
+    endAttempt = () => {
+      clearTimeout(timeout);
+      resolve();
+    };
     
     connectionRequestor!((receivedPort: MessagePort) => {
       clearTimeout(timeout);
@@ -427,9 +433,11 @@ export function failInflightQueries(error: Error): void {
   inflightQueries.clear();
 }
 
-/** Drop the connection to the leader, because this tab takes its place. */
+/** Drop the connection to the leader, or stop waiting for it, because this tab takes its place. */
 export function disconnectClient(): void {
   port = null;
+  endAttempt?.();
+  endAttempt = null;
 }
 
 // =============================================================================
