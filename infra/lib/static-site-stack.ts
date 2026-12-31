@@ -42,6 +42,9 @@ export interface HomebenchSiteStackProps extends StackProps {
   certificateArn?: string
 }
 
+/** For files whose address contains a version or a hash, so that their content never changes */
+const KEEP_FOR_GOOD = CacheControl.fromString('public, max-age=31536000, immutable')
+
 /**
  * The files of a directory, compressed with Brotli but under their own names.
  * That takes one or two minutes; CDK keeps the result in cdk.out until the files change.
@@ -125,28 +128,6 @@ export class HomebenchSiteStack extends Stack {
       },
     })
 
-    const duckdbResponseHeadersPolicy = new ResponseHeadersPolicy(
-      this,
-      'DuckdbResponseHeadersPolicy',
-      {
-        customHeadersBehavior: {
-          customHeaders: [
-            ...crossOriginIsolationHeaders,
-            {
-              header: 'Cache-Control',
-              value: 'public, max-age=31536000, immutable',
-              override: true,
-            },
-            {
-              header: 'Vary',
-              value: 'Accept-Encoding',
-              override: true,
-            },
-          ],
-        },
-      },
-    )
-
     const originPolicy = new OriginRequestPolicy(this, 'OriginRequestPolicy', {
       cookieBehavior: OriginRequestCookieBehavior.none(),
       headerBehavior: OriginRequestHeaderBehavior.none(),
@@ -166,11 +147,6 @@ export class HomebenchSiteStack extends Stack {
       compress: true,
     }
 
-    const duckdbBehavior: BehaviorOptions = {
-      ...defaultBehavior,
-      responseHeadersPolicy: duckdbResponseHeadersPolicy,
-    }
-
     const errorResponses: ErrorResponse[] = [
       {
         httpStatus: 403,
@@ -188,10 +164,6 @@ export class HomebenchSiteStack extends Stack {
 
     const distribution = new Distribution(this, 'SiteDistribution', {
       defaultBehavior,
-      additionalBehaviors: {
-        'duckdb/*/*.wasm': duckdbBehavior,
-        'duckdb/*/*.js': duckdbBehavior,
-      },
       defaultRootObject: 'index.html',
       comment: 'Homebench static site distribution',
       errorResponses,
@@ -204,38 +176,42 @@ export class HomebenchSiteStack extends Stack {
     })
 
     if (hasDist) {
-      const siteDeployment = new BucketDeployment(this, 'DeployWithInvalidation', {
-        // The DuckDB files have a deployment of their own below, and pruning must not remove them
-        sources: [Source.asset(distPath, { exclude: ['duckdb'] })],
-        exclude: ['duckdb/*'],
+      const uploadSettings = {
         destinationBucket: siteBucket,
+        memoryLimit: 2048,
+        ephemeralStorageSize: Size.mebibytes(2048),
+      }
+
+      // Neither of these removes files of earlier versions: windows that are still open load them when needed
+      const codeDeployment = new BucketDeployment(this, 'DeployCode', {
+        ...uploadSettings,
+        sources: [Source.asset(path.join(distPath, '_next/static'))],
+        destinationKeyPrefix: '_next/static',
+        cacheControl: [KEEP_FOR_GOOD],
+        prune: false,
+      })
+      const duckdbDeployment = new BucketDeployment(this, 'DeployDuckdbAssets', {
+        ...uploadSettings,
+        // CloudFront compresses files of up to 10 MB, and the engine has more than 30.
+        // At that size, browsers may not even cache it.
+        sources: [compressedSource(path.join(distPath, 'duckdb'))],
+        contentEncoding: 'br',
+        destinationKeyPrefix: 'duckdb',
+        cacheControl: [KEEP_FOR_GOOD],
+        prune: false,
+      })
+
+      const siteDeployment = new BucketDeployment(this, 'DeployWithInvalidation', {
+        ...uploadSettings,
+        sources: [Source.asset(distPath, { exclude: ['duckdb', '_next/static'] })],
+        exclude: ['duckdb/*', '_next/static/*'],
         distribution,
         distributionPaths: ['/*'],
         cacheControl: [CacheControl.fromString('public, max-age=0, must-revalidate')],
         prune: true,
-        memoryLimit: 2048,
-        ephemeralStorageSize: Size.mebibytes(2048),
       })
-
-      const duckdbDistPath = path.join(distPath, 'duckdb')
-      if (existsSync(duckdbDistPath)) {
-        const duckdbDeployment = new BucketDeployment(this, 'DeployDuckdbAssets', {
-          // CloudFront compresses files of up to 10 MB, and the engine has more than 30.
-          // At that size, browsers may not even cache it.
-          sources: [compressedSource(duckdbDistPath)],
-          contentEncoding: 'br',
-          destinationBucket: siteBucket,
-          destinationKeyPrefix: 'duckdb',
-          distribution,
-          distributionPaths: ['/duckdb/*'],
-          cacheControl: [CacheControl.fromString('public, max-age=31536000, immutable')],
-          prune: true,
-          memoryLimit: 2048,
-          ephemeralStorageSize: Size.mebibytes(2048),
-        })
-
-        duckdbDeployment.node.addDependency(siteDeployment)
-      }
+      // The new page must not ask for files that are not there yet
+      siteDeployment.node.addDependency(codeDeployment, duckdbDeployment)
     }
 
     new CfnOutput(this, 'BucketName', {
