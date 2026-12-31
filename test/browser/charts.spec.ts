@@ -63,6 +63,21 @@ test('keeps a dashboard that follows the data', async ({ app, page }) => {
   await expect(app.card('Count of rows')).not.toContainText('5,000');
 });
 
+test('keeps what is changed while a chart is being added to the dashboard', async ({ app, page }) => {
+  await app.importFiles({ name: 'sales.csv', text: SALES });
+  await app.imports.getByRole('button', { name: 'Chart' }).click();
+  await expect(page.getByRole('button', { name: 'Add to dashboard' })).toBeEnabled();
+  // Both at once, because no browser stores a chart that fast
+  await page.evaluate(() => {
+    for (const label of ['Add to dashboard', 'Box']) {
+      [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)!.click();
+    }
+  });
+  // The first one, because there is a copy for screen readers for a moment
+  await expect(page.getByText('Added to the dashboard').first()).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Chart type' }).getByRole('button', { name: 'Box' })).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('filters all charts by what is clicked in one', async ({ app, page }) => {
   await app.importFiles({ name: 'sales.csv', text: SALES });
   await app.show('Dashboard');

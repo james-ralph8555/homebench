@@ -37,7 +37,7 @@ export interface ChartState {
 
 interface VisualizationProps {
   state: ChartState;
-  onStateChange: (state: ChartState) => void;
+  onStateChange: React.Dispatch<React.SetStateAction<ChartState>>;
   tables: readonly CatalogTable[];
   /** SQL of the most recent query result */
   latestQuery: string | null;
@@ -159,7 +159,8 @@ export const Visualization: React.FC<VisualizationProps> = ({
     try {
       const isReplaced = replacedId !== undefined && await updateChart(replacedId, { source, config });
       if (!isReplaced) await addCharts([{ source, config, width: config.type === 'number' ? 3 : 6 }]);
-      onStateChange({ source, config });
+      // Nothing but this, because the settings may have been changed while it was being saved
+      onStateChange((current) => (current.savedId === savedId ? { ...current, savedId: undefined } : current));
       if (isReplaced) onShowDashboard();
       else toast({ variant: 'success', title: 'Added to the dashboard', action: { label: 'View', onClick: onShowDashboard } });
     } catch (e) {
