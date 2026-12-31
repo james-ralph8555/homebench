@@ -94,6 +94,9 @@ function bucketEnd(start: string, grain: TimeGrain): number {
   }
 }
 
+/** The opposite of `parseMoment`. ISO dates have a sign and more digits after the year 9999, which often stands for "forever". */
+const formatMoment = (moment: number) => new Date(moment).toISOString().replace(/^\+0*/, '').replace('T', ' ').replace('Z', '');
+
 /** The first and last day of a period as `YYYY-MM-DD`, as far as it has limits. */
 export function daysOf({ from, to, grain }: Extract<FilterCondition, { kind: 'dates' }>): { first?: string; last?: string } {
   return { first: from?.slice(0, 10), last: to && new Date(bucketEnd(to, grain) - 1).toISOString().slice(0, 10) };
@@ -123,10 +126,20 @@ export function findFilteredColumn({ column: name, condition }: Choice, columns:
   }
 }
 
+/**
+ * A column of dates or times, and a moment as a value of the same type. DuckDB can skip most of a
+ * large table then, which it cannot for the result of a function or a conversion.
+ */
+function comparableTime(column: ChartColumn, moment: string): { value: string; limit: string } {
+  const [day, time = ''] = moment.split(' ');
+  const name = quoteIdent(column.name);
+  if (column.type === 'DATE' && /^[0:.]*$/.test(time)) return { value: name, limit: `DATE ${quoteLiteral(day)}` };
+  if (column.type.includes('TIME ZONE')) return { value: name, limit: `TIMESTAMPTZ ${quoteLiteral(`${day} ${time || '00:00:00'}+00`)}` };
+  return { value: column.type === 'TIMESTAMP' ? name : timeSql(column), limit: `TIMESTAMP ${quoteLiteral(moment)}` };
+}
+
 function conditionSql(column: ChartColumn, condition: Exclude<FilterCondition, { kind: 'latest' }>): string {
   const name = quoteIdent(column.name);
-  const compare = (value: string, limits: [operator: string, limit: string | undefined][]) =>
-    limits.flatMap(([operator, limit]) => (limit === undefined ? [] : [`${value} ${operator} ${limit}`])).join(' AND ') || 'true';
   switch (condition.kind) {
     case 'values': {
       const texts = condition.values.filter((value) => value !== null);
@@ -136,13 +149,18 @@ function conditionSql(column: ChartColumn, condition: Exclude<FilterCondition, {
     }
     case 'numbers': {
       // From text, because DuckDB would read the digits as a decimal and round again
-      const double = (value: number | undefined) => (value === undefined ? undefined : `'${value}'::DOUBLE`);
-      return compare(`${name}::DOUBLE`, [['>=', double(condition.min)], ['>', double(condition.above)], ['<=', double(condition.max)]]);
+      const compare = (operator: string, limit: number | undefined) => (limit === undefined ? [] : [`${name}::DOUBLE ${operator} '${limit}'::DOUBLE`]);
+      return [...compare('>=', condition.min), ...compare('>', condition.above), ...compare('<=', condition.max)].join(' AND ') || 'true';
     }
     case 'dates': {
-      const moment = (value: string | undefined) => (value === undefined ? undefined : `TIMESTAMP ${quoteLiteral(value)}`);
-      const time = timeSql(column);
-      return compare(condition.grain === 'none' ? time : `date_trunc('${condition.grain}', ${time})`, [['>=', moment(condition.from)], ['<=', moment(condition.to)]]);
+      const { from, to, grain } = condition;
+      const compare = (operator: string, moment: string | undefined) => {
+        if (moment === undefined) return [];
+        const { value, limit } = comparableTime(column, moment);
+        return [`${value} ${operator} ${limit}`];
+      };
+      const upTo = grain === 'none' ? compare('<=', to) : compare('<', to && formatMoment(bucketEnd(to, grain)));
+      return [...compare('>=', from), ...upTo].join(' AND ') || 'true';
     }
   }
 }
@@ -181,7 +199,7 @@ export function filterSource(source: ChartSource, columns: readonly ChartColumn[
   for (const filter of filters) {
     const column = findFilteredColumn(filter, columns);
     if (column && filter.condition.kind !== 'latest') conditions.push(conditionSql(column, filter.condition));
-    else notFilteredBy.push(filter.column);
+    else if (!notFilteredBy.includes(filter.column)) notFilteredBy.push(filter.column);
   }
   if (conditions.length === 0) return { source, notFilteredBy };
   return { source: { kind: 'query', sql: `SELECT *\nFROM ${sourceSql(source)} AS source\nWHERE ${conditions.join('\n  AND ')}` }, notFilteredBy };

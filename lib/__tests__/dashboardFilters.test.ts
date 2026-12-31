@@ -32,6 +32,9 @@ beforeAll(async () => {
     range AS order_id,
     DATE '2023-11-20' + (range % 500)::INTEGER AS order_date,
     to_timestamp(epoch(TIMESTAMP '2024-08-30 22:00:00') + 97 * 3600 * (range % 60)) AS paid_at,
+    TIMESTAMP '2023-09-30 23:59:59.75' + to_milliseconds((range % 70) * 97 * 3600250) AS shipped_at,
+    shipped_at::TIMESTAMP_NS AS scanned_at,
+    CASE WHEN range % 3 = 0 THEN DATE '9999-12-31' ELSE order_date END AS valid_until,
     [NULL, 'North', '', 'O''Hara "East"'][1 + (hash(range) % 4)::INTEGER] AS region,
     1 + (hash(range + 7) % 90)::INTEGER AS units,
     (hash(range + 9) % 10000 / 100.0)::DECIMAL(10, 2) AS price,
@@ -45,11 +48,13 @@ beforeAll(async () => {
 });
 
 describe('choosing a mark', () => {
-  const grains: TimeGrain[] = ['none', 'hour', 'day', 'week', 'month', 'quarter', 'year'];
-  const dimensions = ['region', 'units', 'price', 'year', 'is_online', 'order_date', 'paid_at'];
+  const grains: TimeGrain[] = ['none', 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year'];
+  const times = ['order_date', 'paid_at', 'shipped_at', 'scanned_at'];
+  const dimensions = ['region', 'units', 'price', 'year', 'is_online', ...times];
   const groups: [string, Partial<ChartConfig>][] = [
     ...dimensions.map((x): [string, Partial<ChartConfig>] => [`bars by ${x}`, { x, limit: 200 }]),
-    ...grains.map((timeGrain): [string, Partial<ChartConfig>] => [`bars by ${timeGrain} of paid_at`, { x: 'paid_at', timeGrain }]),
+    ...times.flatMap((x) => grains.map((timeGrain): [string, Partial<ChartConfig>] => [`bars by ${timeGrain} of ${x}`, { x, timeGrain }])),
+    ['bars by year of dates that never come', { x: 'valid_until', timeGrain: 'year' }],
     ['bars by month and region', { x: 'order_date', timeGrain: 'month', series: 'region' }],
     ['bars by region and week of a date', { x: 'region', series: 'order_date', stacked: false }],
     ['slices by region', { type: 'pie', x: 'region' }],
@@ -220,7 +225,7 @@ describe('filtering charts', () => {
     expect(filterSource(VISITS, visits, [units, march]).notFilteredBy).toEqual(['units']);
     // Two dates could both be meant
     const paid: DashboardFilter = { ...march, column: 'visited_on' };
-    expect(filterSource(ORDERS, orders, [paid])).toEqual({ source: ORDERS, notFilteredBy: ['visited_on'] });
+    expect(filterSource(ORDERS, orders, [paid, { ...paid, chartId: 1 }])).toEqual({ source: ORDERS, notFilteredBy: ['visited_on'] });
   });
 
   it('fits the time buckets to what is left', async () => {
@@ -242,7 +247,9 @@ describe('filtering charts', () => {
 describe('offering filters', () => {
   it('lists dates first, and joins columns with the same name', () => {
     const columns = filterColumns([{ source: ORDERS, columns: orders }, { source: VISITS, columns: visits }]);
-    expect(columns.map(({ name }) => name)).toEqual(['order_date', 'paid_at', 'visited_on', 'region', 'is_online', 'order_id', 'units', 'price', 'weight', 'year']);
+    expect(columns.map(({ name }) => name)).toEqual([
+      'order_date', 'paid_at', 'shipped_at', 'scanned_at', 'valid_until', 'visited_on', 'region', 'is_online', 'order_id', 'units', 'price', 'weight', 'year',
+    ]);
     const region = columns.find(({ name }) => name === 'region')!;
     const all = rowsOf(valuesSql(region, '', 10));
     expect(all.reduce((sum, { n }) => sum + n, 0)).toBe(3040);
