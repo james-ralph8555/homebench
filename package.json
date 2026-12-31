@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node scripts/copy-duckdb.js --dev && next dev --turbopack",
-    "build": "next build && node scripts/copy-duckdb.js",
-    "build:analyze": "ANALYZE=true next build && node scripts/copy-duckdb.js",
+    "dev": "node scripts/copy-duckdb.js && next dev --turbopack",
+    "build": "node scripts/copy-duckdb.js && next build",
+    "build:analyze": "node scripts/copy-duckdb.js && ANALYZE=true next build",
     "start": "npx serve@latest -l 3000 out",
     "prestart": "npm run build",
     "lint": "next lint",
@@ -13,7 +13,7 @@
     "build:favicon": "convert public/logo.png -background none -define icon:auto-resize=256,128,64,48,32,16 public/favicon.ico",
     "test": "vitest run",
     "test:watch": "vitest",
-    "postinstall": "node scripts/copy-duckdb.js --dev"
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.6",
@@ -21,8 +21,8 @@
     "@codemirror/lint": "^6.8.5",
     "@codemirror/state": "^6.5.2",
     "@codemirror/theme-one-dark": "^6.1.3",
-    "@codemirror/view": "^6.38.1",
-    "@duckdb/duckdb-wasm": "1.29.1-dev269.0",
+    "@codemirror/view": "^6.44.5",
+    "@duckdb/duckdb-wasm": "1.32.0",
     "@radix-ui/react-collapsible": "^1.0.3",
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-dropdown-menu": "^2.1.16",
@@ -53,6 +53,7 @@
   },
   "devDependencies": {
     "@next/bundle-analyzer": "^15.5.0",
+    "@playwright/test": "1.66.1",
     "@types/node": "^20.0.0",
     "@types/plotly.js": "^2.12.29",
     "@types/react": "^18.0.0",

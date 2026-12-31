@@ -38,7 +38,7 @@ export async function exportQueryAsFile(query: string, fileName: string, format:
   const temporaryName = `export_${crypto.randomUUID()}.${format.toLowerCase()}`;
   if (format === 'XLSX') {
     await manager.executeQuery('LOAD excel').catch((error) => {
-      throw new Error(`DuckDB could not load its Excel extension, which it downloads the first time.\n\n${toErrorMessage(error)}`);
+      throw new Error(`Could not load the part of DuckDB that writes Excel files.\n\n${toErrorMessage(error)}`);
     });
   }
   try {

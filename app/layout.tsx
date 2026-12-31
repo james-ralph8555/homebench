@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { Inter, JetBrains_Mono } from 'next/font/google'
 import { DuckDBProvider } from '@/contexts/DuckDBContext'
-import { PRELOAD_ASSETS } from '@/lib/duckdbConfig'
+import { PRELOADED_BUNDLE } from '@/lib/duckdbConfig'
 import './critical.css'
 import './globals.css'
 
@@ -34,8 +34,8 @@ export default function RootLayout({
     <html lang="en" className="dark">
       <head>
         {/* Starts the engine's download before any script runs. Its worker then reads it from the browser's cache. */}
-        <link rel="preload" href={PRELOAD_ASSETS.WASM} as="fetch" type="application/wasm" crossOrigin="anonymous" />
-        <link rel="preload" href={PRELOAD_ASSETS.WORKER} as="script" crossOrigin="anonymous" />
+        <link rel="preload" href={PRELOADED_BUNDLE.mainModule} as="fetch" type="application/wasm" crossOrigin="anonymous" />
+        <link rel="preload" href={PRELOADED_BUNDLE.mainWorker} as="script" crossOrigin="anonymous" />
       </head>
       <body className={`${inter.variable} ${jetbrainsMono.variable} font-sans pb-10`}>
         <DuckDBProvider>

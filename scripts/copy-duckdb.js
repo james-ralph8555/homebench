@@ -1,30 +1,66 @@
+// Puts the files of the database engine into public/, from where the build exports them:
+// the engine itself, and the extensions the app needs, so that it depends on no other server.
+
 const fs = require('fs');
 const path = require('path');
+const extensions = require('../lib/duckdbExtensions.json');
 
-const ver = require('../node_modules/@duckdb/duckdb-wasm/package.json').version;
-const src = path.join('node_modules/@duckdb/duckdb-wasm/dist');
+const root = path.join(__dirname, '..');
+const engine = path.join(root, 'node_modules/@duckdb/duckdb-wasm');
+const { version } = require(path.join(engine, 'package.json'));
+const publicFolder = path.join(root, 'public/duckdb');
+const target = path.join(publicFolder, version);
+const repository = path.join(target, 'extensions');
 
-// Always write to public/. Next export will copy these into out/ for deploy.
-const dst = path.join('public', 'duckdb', ver);
-
-// All bundles: MVP (compatibility), EH (SIMD), COI (threading)
-const files = [
-  // MVP - basic compatibility
-  'duckdb-browser-mvp.worker.js',
+// For old browsers, for all current ones, and with threads
+const ENGINE_FILES = [
   'duckdb-mvp.wasm',
-  // EH - SIMD enhanced (preferred for most cases)
-  'duckdb-browser-eh.worker.js',
+  'duckdb-browser-mvp.worker.js',
   'duckdb-eh.wasm',
-  // COI - threading support (requires COOP/COEP headers)
+  'duckdb-browser-eh.worker.js',
+  'duckdb-coi.wasm',
   'duckdb-browser-coi.worker.js',
   'duckdb-browser-coi.pthread.worker.js',
-  'duckdb-coi.wasm',
 ];
+const PLATFORMS = ['wasm_mvp', 'wasm_eh', 'wasm_threads'];
 
-console.log(`Copying DuckDB assets to ${dst} (public dir)`);
-fs.mkdirSync(dst, { recursive: true });
-for (const filename of files) {
-  fs.copyFileSync(path.join(src, filename), path.join(dst, filename));
-  console.log(`Copied ${filename}`);
+/** The version of DuckDB inside the engine, such as v1.4.3. The engine asks for its extensions under it. */
+async function readDuckDBVersion() {
+  const { createDuckDB, VoidLogger, NODE_RUNTIME } = require(path.join(engine, 'dist/duckdb-node-blocking.cjs'));
+  const bundle = { mainModule: path.join(engine, 'dist/duckdb-eh.wasm'), mainWorker: '' };
+  const db = await createDuckDB({ mvp: bundle, eh: bundle }, new VoidLogger(), NODE_RUNTIME);
+  await db.instantiate();
+  return db.connect().query('SELECT version() AS version').get(0).version;
 }
-console.log(`Successfully copied ${files.length} DuckDB assets`);
+
+async function download(address, file) {
+  const response = await fetch(address);
+  if (!response.ok) throw new Error(`${address} answered with status ${response.status}`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // Under another name first, so that a file under its own is always complete
+  fs.writeFileSync(`${file}.part`, Buffer.from(await response.arrayBuffer()));
+  fs.renameSync(`${file}.part`, file);
+  console.log(`Downloaded ${path.relative(root, file)}`);
+}
+
+async function main() {
+  // Files of another version would be exported and uploaded as well
+  if (fs.existsSync(publicFolder)) {
+    for (const other of fs.readdirSync(publicFolder)) if (other !== version) fs.rmSync(path.join(publicFolder, other), { recursive: true });
+  }
+
+  fs.mkdirSync(target, { recursive: true });
+  for (const name of ENGINE_FILES) fs.copyFileSync(path.join(engine, 'dist', name), path.join(target, name));
+  console.log(`Copied the engine to ${path.relative(root, target)}`);
+
+  const [known] = fs.existsSync(repository) ? fs.readdirSync(repository) : [];
+  const duckdbVersion = known ?? await readDuckDBVersion();
+  const files = PLATFORMS.flatMap((platform) => extensions.map((name) => `${duckdbVersion}/${platform}/${name}.duckdb_extension.wasm`));
+  const missing = files.filter((file) => !fs.existsSync(path.join(repository, file)));
+  await Promise.all(missing.map((file) => download(`https://extensions.duckdb.org/${file}`, path.join(repository, file))));
+}
+
+main().catch((error) => {
+  console.error('Could not prepare the files of the database engine:', error);
+  process.exit(1);
+});

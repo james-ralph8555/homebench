@@ -15,7 +15,7 @@
 
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { logger } from '@/lib/logger';
-import { selectBundleByCapability } from '@/lib/duckdbConfig';
+import { EXTENSION_REPOSITORY, OWN_EXTENSIONS, selectBundle } from '@/lib/duckdbConfig';
 import { hasThreadingCapabilities } from '@/lib/capabilities';
 import {
   boot,
@@ -43,6 +43,7 @@ import {
 } from './multitab/leader';
 import { deleteOpfsFile } from './opfsUtils';
 import type { ScriptOptions } from './scriptRunner';
+import { quoteLiteral } from './sqlText';
 import { toast } from './toast';
 import { toErrorMessage } from './utils';
 
@@ -111,36 +112,43 @@ export function isOpfsSupported(): boolean {
 // DATABASE INITIALIZATION
 // =============================================================================
 
-/**
- * Gets the appropriate DuckDB WASM bundle for browser usage with streaming support.
- *
- * Uses capability-gated bundle selection:
- * - COI bundle with threading if SharedArrayBuffer is available and there is no OPFS to save to
- * - EH bundle (SIMD, no threading) as fallback
- * - MVP bundle as final fallback
- *
- * @param {DatabaseOptions} options - Configuration options (currently unused)
- * @returns {Promise<duckdb.DuckDBBundle>} Bundle configuration for DuckDB
- */
-async function getDuckDbBundle(options: DatabaseOptions = {}): Promise<duckdb.DuckDBBundle> {
+/** Workers resolve addresses relative to their own, so they get absolute ones. */
+const toAbsolute = (path: string) => new URL(path, window.location.origin).href;
+
+/** The addresses of the engine build this browser should run. */
+function getDuckDbBundle(): duckdb.DuckDBBundle {
   // The threaded engine cannot use the saved database: browsers do not let threads share its file handle
-  const canThread = hasThreadingCapabilities() && !isOpfsSupported();
-
-  // Use capability-gated bundle selection
-  const selection = selectBundleByCapability(canThread);
-  logger.info(`DuckDB bundle selected: ${selection.bundleType}`, {
-    threadingEnabled: selection.threadingEnabled,
-    reason: selection.reason,
-  });
-
-  // Absolute, because the worker resolves these relative to its own address
-  const toAbsolute = (path: string) => new URL(path, window.location.origin).href;
-  const { mainModule, mainWorker, pthreadWorker } = selection.bundle;
+  const { name, bundle } = selectBundle(hasThreadingCapabilities() && !isOpfsSupported());
+  logger.info(`DuckDB bundle selected: ${name}`);
   return {
-    mainModule: toAbsolute(mainModule),
-    mainWorker: toAbsolute(mainWorker),
-    pthreadWorker: pthreadWorker && toAbsolute(pthreadWorker),
+    mainModule: toAbsolute(bundle.mainModule),
+    mainWorker: toAbsolute(bundle.mainWorker),
+    pthreadWorker: bundle.pthreadWorker && toAbsolute(bundle.pthreadWorker),
   };
+}
+
+/** Make DuckDB load its extensions from this site, each when a query first needs it. */
+async function setUpExtensions(db: duckdb.AsyncDuckDB): Promise<void> {
+  const connection = await db.connect();
+  const repository = quoteLiteral(toAbsolute(EXTENSION_REPOSITORY));
+  await connection.query(OWN_EXTENSIONS.map((name) => `INSTALL ${name} FROM ${repository}`).join('; '));
+  void loadTimeZones(connection);
+}
+
+/**
+ * Load the extension for time zones. DuckDB does so by itself for most functions, but
+ * not for operators: `now() - INTERVAL 7 DAY` would fail. Queries that come in
+ * meanwhile wait, because the engine does one thing at a time.
+ */
+async function loadTimeZones(connection: duckdb.AsyncDuckDBConnection): Promise<void> {
+  try {
+    // Without a setting, DuckDB takes today's offset for the whole year. The app shows all times in UTC.
+    await connection.query("LOAD icu; SET GLOBAL TimeZone = 'UTC'");
+  } catch (error) {
+    logger.warn('Could not load time zones, so some functions for dates are missing:', error);
+  } finally {
+    await connection.close();
+  }
 }
 
 /**
@@ -167,7 +175,7 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
   
   try {
     // Step 2: Get DuckDB bundle and create worker
-    const bundle = await getDuckDbBundle(options);
+    const bundle = getDuckDbBundle();
     
     // Helper function to create a fresh database instance
     const createDatabaseInstance = async (): Promise<duckdb.AsyncDuckDB> => {
@@ -263,6 +271,7 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
       }
     }
     
+    await setUpExtensions(db);
     logger.info('Database initialized successfully');
     
     return {
