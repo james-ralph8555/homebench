@@ -101,7 +101,7 @@ DuckDB can be told about separators, but then reads `12.5` as 125 if dots are sa
 
 - npm's `latest` tag of `@duckdb/duckdb-wasm` points to a development build, so take a stable version. Builds from 1.33.1-dev34 to dev57, the `latest` of December 2026, keep the saved database in memory without saying so: everything looks fine until the next reload ([#2192](https://github.com/duckdb/duckdb-wasm/issues/2192)). Later ones damage files of more than 1 MB when they are moved ([#2248](https://github.com/duckdb/duckdb-wasm/issues/2248)).
 - A stable version for DuckDB 2.0 is requested in [#2334](https://github.com/duckdb/duckdb-wasm/issues/2334). Its builds have other names, which `duckdbConfig.ts` and `scripts/copy-duckdb.js` have to follow.
-- The next build copies the new engine and downloads the matching extensions.
+- `node scripts/copy-duckdb.js --trust` copies the new engine, downloads the matching extensions, and lists their checksums in `scripts/duckdb-extensions.sha256`. Builds fail if one differs, so that the same commit always gives the same site.
 - `npm test` runs on the new engine, among others `duckdbWorker.test.ts` for the log that this app repairs. `npm run test:browser` opens a backup made with DuckDB 1.3.2, and one of its own after a reload.
 - Newer versions of DuckDB read the files of older ones, but not always the other way round. It matters because windows opened before a deploy still run the old version, and take over the database when the new ones are closed. From 1.3.2 to 1.4.3 both directions work, also for databases that 1.4.3 created.
 

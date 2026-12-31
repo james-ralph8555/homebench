@@ -180,7 +180,8 @@ export async function initializeDatabase(options: DatabaseOptions = {}): Promise
     
     // Helper function to create a fresh database instance
     const createDatabaseInstance = async (): Promise<duckdb.AsyncDuckDB> => {
-      const worker = new Worker(new URL('./duckdb.worker.ts', import.meta.url), { name: bundle.mainWorker! });
+      // Without a name for webpack, the folder of the project would have an effect on the built files
+      const worker = new Worker(/* webpackEntryOptions: { runtime: "duckdb" } */ new URL('./duckdb.worker.ts', import.meta.url), { name: bundle.mainWorker! });
       const logger = new duckdb.ConsoleLogger();
       const dbInstance = new duckdb.AsyncDuckDB(logger, worker);
       

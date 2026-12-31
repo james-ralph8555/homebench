@@ -128,13 +128,13 @@ This file is the execution source of truth, including per-feature status, branch
 ## Quick Start
 
 ### Prerequisites
-- Node.js 18+ 
-- npm or yarn
+- Node.js 22 or newer
+- npm
 
 ### Installation
 
 ```bash
-git clone https://github.com/yourusername/homebench.git
+git clone https://github.com/james-ralph8555/homebench.git
 cd homebench
 npm install
 ```
@@ -156,6 +156,23 @@ npm run build
 npm start
 ```
 
+### Is This the Code on GitHub?
+
+You can check that [the live site](https://homebench.james-ralph.com) runs exactly the code you see here. `Settings` names its version at the bottom, which is the commit it was built from. Build the same one, and compare all files:
+
+```bash
+git clone https://github.com/james-ralph8555/homebench.git
+cd homebench
+git checkout <version from Settings>
+npm ci
+npm run build
+npm run verify:site
+```
+
+The same commit gives the same files on every computer. For that, the fonts are part of this repository, and the build fails if DuckDB's server has other extensions than the ones listed in `scripts/duckdb-extensions.sha256`.
+
+This tells you what the site gives you now. Like any website, it could give you something else tomorrow, or something else to other people. If you have to be sure, use your own build with `npm start`.
+
 ### CloudFront + S3 Deployment (CDK)
 
 HomeBench now includes an AWS CDK app at `infra/` for static hosting on S3 + CloudFront.
@@ -171,6 +188,7 @@ npm run deploy:site
 ```
 
 Notes:
+- Commit and push before the build. The version in Settings links to the commit on GitHub, and says so if the build has other changes. Afterwards, `npm run verify:site` compares the site with `out/`.
 - The domain (`homebench.james-ralph.com`) and the shared `*.james-ralph.com` ACM certificate ARN live in `infra/cdk.json` context. The certificate is owned by the portfolio repo's `NextjsPortfoliositeCertificateStack`.
 - The stack refuses to synthesize without `domainName` and `certificateArn`, so a deploy cannot silently strip the custom domain.
 - Override artifact path with `-c distPath=/absolute/path/to/out` if needed.
@@ -280,6 +298,7 @@ npm run typecheck    # Run TypeScript compiler check
 npm test             # Run unit tests (Vitest)
 npm run test:watch   # Watch mode for tests
 npm run test:browser # Run browser tests (Playwright) on the production build
+npm run verify:site  # Compare the live site with the production build
 ```
 
 ## Testing

@@ -1,6 +1,8 @@
 // Puts the files of the database engine into public/, from where the build exports them:
 // the engine itself, and the extensions the app needs, so that it depends on no other server.
+// Usage: node scripts/copy-duckdb.js [--trust], after an upgrade of DuckDB with --trust
 
+const { createHash } = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const extensions = require('../lib/duckdbExtensions.json');
@@ -11,6 +13,8 @@ const { version } = require(path.join(engine, 'package.json'));
 const publicFolder = path.join(root, 'public/duckdb');
 const target = path.join(publicFolder, version);
 const repository = path.join(target, 'extensions');
+/** The same commit should always give the same site, whatever DuckDB's server has by then. */
+const checksumFile = path.join(__dirname, 'duckdb-extensions.sha256');
 
 // For old browsers, for all current ones, and with threads
 const ENGINE_FILES = [
@@ -58,6 +62,15 @@ async function main() {
   const files = PLATFORMS.flatMap((platform) => extensions.map((name) => `${duckdbVersion}/${platform}/${name}.duckdb_extension.wasm`));
   const missing = files.filter((file) => !fs.existsSync(path.join(repository, file)));
   await Promise.all(missing.map((file) => download(`https://extensions.duckdb.org/${file}`, path.join(repository, file))));
+
+  const checksums = files.map((file) => `${createHash('sha256').update(fs.readFileSync(path.join(repository, file))).digest('hex')}  ${file}`);
+  if (process.argv.includes('--trust')) fs.writeFileSync(checksumFile, `${checksums.join('\n')}\n`);
+  const expected = fs.readFileSync(checksumFile, 'utf8').split('\n');
+  const unexpected = checksums.filter((line) => !expected.includes(line));
+  if (unexpected.length > 0) {
+    throw new Error(`These extensions are not the ones listed in ${path.relative(root, checksumFile)}:\n${unexpected.join('\n')}\n`
+      + 'If you upgraded DuckDB, run this script with --trust. If not, delete public/duckdb and try again.');
+  }
 }
 
 main().catch((error) => {

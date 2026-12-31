@@ -29,6 +29,14 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      # The same commit has to give the same files everywhere, or nobody could compare them with the live site
+      - name: Build again in another folder and compare
+        run: |
+          git clone --quiet . ../another-folder
+          cd ../another-folder
+          npm ci
+          npm run build
+          diff --recursive --brief out "$GITHUB_WORKSPACE/out"
       - uses: actions/upload-artifact@v7
         with:
           name: site

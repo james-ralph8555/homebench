@@ -17,7 +17,7 @@ const brandTextGradient = `
 
 // Note: JetBrains Mono preferred, otherwise use existing system monospace
 const MONO_STACK =
-  'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+  'var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 
 export const hbPlaceholderSkin = EditorView.theme(
   {

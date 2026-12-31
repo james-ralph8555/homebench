@@ -13,7 +13,8 @@
     "build:favicon": "convert public/logo.png -background none -define icon:auto-resize=256,128,64,48,32,16 public/favicon.ico",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "verify:site": "node scripts/verify-site.js"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.6",

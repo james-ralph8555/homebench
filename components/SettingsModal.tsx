@@ -204,12 +204,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </dl>
           </details>
 
-          <p className="border-t pt-4 text-sm text-muted-foreground">
-            Questions or problems? See the <Link href={REPOSITORY}>documentation</Link> or <Link href={`${REPOSITORY}/issues`}>open an issue</Link> on GitHub.
-          </p>
+          <div className="space-y-1 border-t pt-4 text-sm text-muted-foreground">
+            <p>Questions or problems? See the <Link href={REPOSITORY}>documentation</Link> or <Link href={`${REPOSITORY}/issues`}>open an issue</Link> on GitHub.</p>
+            <Version />
+          </div>
         </div>
       </DialogContent>
     </Dialog>
+  );
+};
+
+/** Which code this is. The version is the commit, which `next.config.js` puts into the page. */
+const Version: React.FC = () => {
+  const version = document.querySelector<HTMLMetaElement>('meta[name="version"]')?.content ?? '';
+  const [, commit, changes] = /^([0-9a-f]{40})(-changed)?$/.exec(version) ?? [];
+  if (!commit) return null;
+  return (
+    <p>
+      This is version <Link href={`${REPOSITORY}/tree/${commit}`}>{commit.slice(0, 7)}</Link>{changes && ' with changes'} of the public code. You can <Link href={`${REPOSITORY}#is-this-the-code-on-github`}>check that yourself</Link>.
+    </p>
   );
 };
 
