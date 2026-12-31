@@ -103,7 +103,7 @@ DuckDB can be told about separators, but then reads `12.5` as 125 if dots are sa
 - A stable version for DuckDB 2.0 is requested in [#2334](https://github.com/duckdb/duckdb-wasm/issues/2334). Its builds have other names, which `duckdbConfig.ts` and `scripts/copy-duckdb.js` have to follow.
 - The next build copies the new engine and downloads the matching extensions.
 - `npm test` runs on the new engine, among others `duckdbWorker.test.ts` for the log that this app repairs. `npm run test:browser` opens a backup made with DuckDB 1.3.2, and one of its own after a reload.
-- Newer versions of DuckDB read the files of older ones, but not always the other way round. People who downloaded a backup cannot return to the version before.
+- Newer versions of DuckDB read the files of older ones, but not always the other way round. It matters because windows opened before a deploy still run the old version, and take over the database when the new ones are closed. From 1.3.2 to 1.4.3 both directions work, also for databases that 1.4.3 created.
 
 ## Times and Time Zones
 
