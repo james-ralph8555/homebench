@@ -8,6 +8,8 @@ export default defineConfig({
   testDir: 'test/browser',
   fullyParallel: true,
   forbidOnly: isCI,
+  // Reported as flaky then. Machines there can be slow for a while.
+  retries: isCI ? 1 : 0,
   // Everything takes several times as long when many browsers are at work, or on slow machines
   timeout: 120_000,
   expect: { timeout: 15_000 },
