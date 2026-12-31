@@ -44,6 +44,7 @@ graph TD
     Visualization --> ChartConfigSidebar
     Visualization --> ChartExportButton
     TabbedWorkbench --> Dashboard
+    Dashboard --> DashboardFilters
     Dashboard --> DashboardCard
     DashboardCard --> PlotlyChart
   end
@@ -70,8 +71,9 @@ graph TD
 - `EditTableDialog`: Changes the names, types and columns of a table through `lib/editTable.ts`, and says beforehand what a conversion loses.
 - `Visualization`: Charts a table or a query. Profiles the source, suggests charts, runs the chart's SQL and draws its result. Settings apply immediately.
 - `Dashboard`: The saved charts, which can be arranged, resized, edited, removed and exported as one page. Suggests a set of charts for a table.
-- `DashboardCard`: One saved chart. Loads its data, and says what is missing when its table or columns are gone.
-- `PlotlyChart`: Draws a figure from `lib/plotlyTransform.ts` and follows the size of its container. Draws again only for a new `figure` object, so memoize it.
+- `DashboardFilters`: The filters above the charts, and the editors for dates, values and numbers. What they mean is in `lib/dashboardFilters.ts`.
+- `DashboardCard`: One saved chart. Loads its data as far as it passes the filters, and says what is missing when its table or columns are gone.
+- `PlotlyChart`: Draws a figure from `lib/plotlyTransform.ts` and follows the size of its container. Draws again only for a new `figure` object, so memoize it. `onChoose` gets the rows behind a mark that is clicked.
 - `ChartConfigSidebar`: Data source, columns and appearance of the chart. The fields come from `chartFields()` in `lib/chartQuery.ts`.
 - `FileUploader`: The import page: files, URLs, pasted text, sample data, the list of imports, and the offer to combine files with the same columns.
 - `FileDropOverlay`: Accepts files dropped anywhere on the page.
@@ -98,7 +100,7 @@ graph TD
 
 Reusable, focused building blocks located in `components/ui/`:
 
-- `Button`, `Command`, `Dialog`, `DropdownMenu`, `Tabs`
+- `Button`, `Command`, `Dialog`, `DropdownMenu`, `Popover`, `Tabs`
 - `Collapsible`, `ScrollArea`, `Separator`, `Table`
 - `Input`, `Label`, `Select`, `Switch`
 

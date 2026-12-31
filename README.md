@@ -71,6 +71,9 @@ Every query tab keeps its own results and can run while you work in another one.
 ### Dashboard
 - `Add charts for …` fills the dashboard with headline numbers and charts that fit the table. Charts that are already there are not added twice.
 - Cards show the current data. They read it again after every change, also one made in another tab, so the dashboard can stay open next to the editor.
+- `Filter` limits all charts at once: to the last days or months of the data, a year, or any range of dates or numbers, or to values you pick.
+- Click a bar, slice, box, cell or point, and all other charts show only the rows behind it. Ctrl+click adds another one, and clicking it again brings the rest back.
+- Filters find their column by its name. A filter for dates also applies to charts whose data has a single date with another name. Charts that cannot be filtered say so.
 - Drag a card by its title to move it. Its menu has more: edit, resize, remove, or open its SQL in the editor.
 - When a table or column is gone, its charts say so. `Edit chart` points them to another one.
 - `Export` saves all charts as one interactive web page, with the data they show. That page loads Plotly from its CDN when it is opened.
@@ -100,7 +103,7 @@ Every query tab keeps its own results and can run while you work in another one.
 - **Data export**: Export query results and tables as CSV, Excel, Parquet and JSON
 - **Backup**: One file with all tables, saved queries, charts and query tabs, which restores them when it is imported
 - **Visualization**: Bar, line, area, scatter, pie, histogram, box, heatmap and single-number charts of tables and query results, with suggestions based on the columns
-- **Dashboard**: Saved charts on one page, always drawn from the current data
+- **Dashboard**: Saved charts on one page, always drawn from the current data, with filters for all of them
 - **Refined UI**: shadcn/ui-based interface that works with the keyboard and on phones
 - **Zero setup**: Static site generation for serverless hosting - just open and start querying
 
@@ -144,6 +147,8 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
+Before the first build, `scripts/copy-duckdb.js` downloads the DuckDB extensions listed in `lib/duckdbExtensions.json`. They become part of the app, which then needs no server but its own.
+
 ### Production Build
 
 ```bash
@@ -169,7 +174,9 @@ Notes:
 - The domain (`homebench.james-ralph.com`) and the shared `*.james-ralph.com` ACM certificate ARN live in `infra/cdk.json` context. The certificate is owned by the portfolio repo's `NextjsPortfoliositeCertificateStack`.
 - The stack refuses to synthesize without `domainName` and `certificateArn`, so a deploy cannot silently strip the custom domain.
 - Override artifact path with `-c distPath=/absolute/path/to/out` if needed.
-- `/duckdb/*/*.wasm` and `/duckdb/*/*.js` are uploaded compressed with Brotli and cached for a year. CloudFront does not compress files above 10 MB itself, and browsers may not cache the 33 MB engine uncompressed. Compressing takes one or two minutes the first time and is skipped until the DuckDB version changes.
+- `/duckdb/*` is uploaded compressed with Brotli and cached for a year. CloudFront does not compress files above 10 MB itself, and browsers may not cache the 33 MB engine uncompressed. Compressing takes a few minutes the first time and is skipped until the DuckDB version changes.
+- `/_next/static/*` is cached for a year as well. Its files are named after their content, so a new version has new ones.
+- The page is uploaded last, and the files of earlier versions stay on the server. A window that was opened before a deploy may still need them.
 
 ## Technical Documentation
 
@@ -272,6 +279,7 @@ npm run lint         # Run ESLint
 npm run typecheck    # Run TypeScript compiler check
 npm test             # Run unit tests (Vitest)
 npm run test:watch   # Watch mode for tests
+npm run test:browser # Run browser tests (Playwright) on the production build
 ```
 
 ## Testing
@@ -282,6 +290,25 @@ This repo uses Vitest with a `jsdom` environment to unit test browser-facing uti
 - `test/setup.ts` loads `fake-indexeddb/auto` and adds small polyfills (e.g., `URL.createObjectURL`).
 - `test/duckdb.ts` runs the DuckDB build the app ships inside the test process. Use it, with `// @vitest-environment node`, for code that writes SQL or reads results.
 - Coverage reports are generated with the `v8` provider into `coverage/`.
+
+### Browser tests
+
+`test/browser/` uses the finished app like a person would, in Chromium, Firefox and WebKit (the engine of Safari). A test also fails when the console shows an error or a warning, or when anything is requested from another server.
+
+```bash
+npm run build
+npx playwright install chromium firefox webkit   # Once
+npm run test:browser                             # Or only one: -- --project=firefox
+```
+
+Playwright's image has all three browsers with everything they need, on any system with Docker. Its version has to be that of `@playwright/test`:
+
+```bash
+docker run --rm --init --ipc=host -v "$PWD:/work" -w /work -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  mcr.microsoft.com/playwright:v1.66.1-noble npm run test:browser
+```
+
+GitHub runs all checks for every push to `main` and every pull request (`.github/workflows/checks.yml`). When a browser test fails, the run offers a report with a recording of it.
 
 ## Browser Support & Limitations
 

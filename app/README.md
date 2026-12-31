@@ -6,7 +6,7 @@ HomeBench is a client-only Next.js application (App Router) that runs DuckDB ent
 
 - Frontend: Next.js (App Router) + TypeScript + TailwindCSS
 - Database: DuckDB‑WASM in a Web Worker (bundle selected at runtime)
-- Persistence: OPFS stores the DuckDB database; IndexedDB stores saved queries, query tabs, history and the dashboard
+- Persistence: OPFS stores the DuckDB database; IndexedDB stores saved queries, query tabs, history and the dashboard with its filters
 - Deployment: Static export + CDN; no server required
 
 ## Canonical Tracker
@@ -51,6 +51,8 @@ flowchart LR
 - Firefox 111+
 - Safari 15.2+
 
+The main flows are tested in current versions of Chromium, Firefox and WebKit with every push. Safari downloads the engine (5 MB) again with every visit, because WebKit does not cache files of its size.
+
 Requires WebAssembly and modern JavaScript features. The modernization roadmap targets Chromium-first behavior with explicit compatibility modes (`full`, `degraded`, `unsupported`) so unsupported capabilities fail predictably with actionable guidance.
 
 ## Limitations
@@ -65,8 +67,8 @@ Requires WebAssembly and modern JavaScript features. The modernization roadmap t
 
 - Static export: `next.config.js` uses `output: 'export'` and `trailingSlash: true` for CDN‑friendly hosting.
 - Optimizations: Package import and chunking optimizations are enabled for UI libs and DuckDB‑WASM.
-- WASM loading: DuckDB‑WASM runs in a Web Worker; bundles are selected at runtime in `lib/duckdbManager.ts`. No custom `asyncWebAssembly` flag is required in the current setup.
-- Assets: The manager references bundle paths under `/duckdb/<version>`. Ensure these assets are hosted alongside the app or adjust the URLs in `getDuckDbBundle()`.
+- WASM loading: DuckDB‑WASM runs in a Web Worker; `selectBundle()` in `lib/duckdbConfig.ts` picks the build that fits the browser. No custom `asyncWebAssembly` flag is required in the current setup.
+- Assets: `scripts/copy-duckdb.js` puts the engine and its extensions into `public/duckdb/<version>/` before every build. DuckDB would otherwise load extensions, which it needs for JSON, Parquet, Excel and time zones, from `extensions.duckdb.org`.
 
 ## Entry Points
 
@@ -151,8 +153,9 @@ flowchart LR
 - **`lib/chartQuery.ts`**: What each chart type needs, suggestions, and the SQL for a configuration.
 - **`lib/chartData.ts`**: Column kinds, distinct counts and date ranges of a source, and the rows of saved charts. Results are reused until the catalog's `tables` are a new object, which they are after every change.
 - **`lib/plotlyTransform.ts`**: Turns the result into a Plotly figure, with notes about anything left out.
+- **`lib/dashboardFilters.ts`**: Narrows down the source of a chart to the rows that pass the filters of the dashboard. Everything after it works as if the source had no other rows, so time steps, limits and samples fit what is left.
 - **`components/Visualization.tsx`**: Runs the above and applies settings as they change. Appearance settings do not run a query.
-- **`components/Dashboard.tsx`**: Shows the charts saved in `lib/dashboardStore.ts`. A saved chart is its source and `ChartConfig`, never its data, so it always shows the current one.
+- **`components/Dashboard.tsx`**: Shows the charts saved in `lib/dashboardStore.ts`. A saved chart is its source and `ChartConfig`, never its data, so it always shows the current one. A chart that was clicked is not filtered by what was chosen in it, but marks it.
 
 ## Related Docs
 

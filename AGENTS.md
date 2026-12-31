@@ -123,6 +123,7 @@ Check `list_pages` output - it will show if a dialog is open and needs handling 
 - `npm run lint`: lint checks.
 - `npm run typecheck`: TypeScript checks.
 - `npm test`: unit tests.
+- `npm run test:browser`: browser tests on the production build in `out/`, in Chromium, Firefox and WebKit. `README.md` has the command that runs them in Docker, which needs no browser or server on the host.
 
 ## Repository Structure
 
@@ -133,6 +134,7 @@ Check `list_pages` output - it will show if a dialog is open and needs handling 
 - `lib/`: DuckDB, multitab, persistence, ingestion, export, and utility logic.
 - `docs/`: implementation planning and tracking docs.
 - `test/`, `lib/__tests__/`: Vitest setup and tests.
+- `test/browser/`: Playwright tests. GitHub runs them with all other checks for every push (`.github/workflows/checks.yml`).
 
 ## Coding Standards
 

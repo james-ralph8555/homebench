@@ -1,6 +1,6 @@
-# Sample Data for Agent Testing
+# Sample Data for Testing
 
-This directory contains sample datasets for automated browser verification via Chrome DevTools MCP.
+This directory contains sample datasets for the browser tests in `test/browser/`, and for browser verification via Chrome DevTools MCP.
 
 ## Files
 
@@ -9,6 +9,7 @@ This directory contains sample datasets for automated browser verification via C
 | `employees.csv` | CSV | 10 | Employee records with department and salary |
 | `products.json` | JSON | 10 | Product catalog with pricing and stock |
 | `budget.xlsx` | Excel | 3 sheets | `Plan & Budget`, `Actuals` (an `n/a` among numbers, an empty first note) and `Report` (a title above the table), next to an empty and a hidden sheet |
+| `backup-duckdb-1.3.2.duckdb.gz` | DuckDB, gzipped | 1 table | A backup that HomeBench made with DuckDB 1.3.2, to test that newer versions still open it |
 
 ## Reference Queries
 
@@ -55,7 +56,7 @@ WHERE stock < 20
 ORDER BY stock;
 ```
 
-Expected result: Standing Desk (12), Bookshelf (8).
+Expected result: Bookshelf (8), Standing Desk (12), Desk Chair (18).
 
 ## Browser Verification Steps
 

@@ -9,6 +9,7 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 ## Module Map
 
 - `duckdbManager.ts`: Boots multi‑tab, initializes DuckDB‑WASM (worker + bundle selection), opens OPFS DB, exposes unified query/streaming APIs, lifecycle helpers, and status.
+- `duckdbConfig.ts`: Version, builds and paths of the engine, and which one a browser gets. `duckdbExtensions.json` lists the extensions the app brings along, also for `scripts/copy-duckdb.js`.
 - `duckdb.worker.ts`: DuckDB's worker script with a repaired write‑ahead log. DuckDB‑WASM never deletes the log in OPFS, so old changes would be applied again when the database is opened. Covered by `duckdbWorker.test.ts`, which runs the real script on an in‑memory file system.
 - `durableOperations.ts`: Multi‑tab aware read, script and write helpers with UI callbacks; performs pre‑write connection health checks, attempts automatic recovery for write‑mode corruption, `CHECKPOINT`s after writes, retries transient lock errors, and emits recovery notices.
 - `scriptRunner.ts`: Runs the statements of a script on one connection, streaming reads up to `RESULT_ROW_LIMIT` and stopping when aborted.
@@ -25,9 +26,10 @@ Modernization status is tracked in `docs/IMPLEMENTATION_PLAN.md`. Update the mat
 - `chartQuery.ts`: What each chart type needs, suggestions for a set of columns, and the SQL behind a chart. No imports from the engine, so it is easy to test.
 - `chartData.ts`: Profiles the columns of a chart source and loads saved charts. Shares results until the data changes.
 - `plotlyTransform.ts`: Turns the result of a chart query into a Plotly figure.
-- `plotly.ts`: Loads Plotly on first use.
+- `plotly.ts`: Loads Plotly on first use, and tells whether the browser can draw with WebGL.
 - `chartExportUtils.ts`: Export charts as PNG/SVG/HTML, the charted data as CSV/JSON, and a dashboard as one HTML page.
-- `dashboardStore.ts`: The charts of the dashboard and their order (Dexie/IndexedDB).
+- `dashboardStore.ts`: The charts of the dashboard, their order and the filters (Dexie/IndexedDB).
+- `dashboardFilters.ts`: What the filters of the dashboard mean: the SQL that narrows down a source, the rows behind a mark of a chart, and their wording.
 - `dataImport.ts`: Imports files, URLs, pasted text, sample data and DuckDB databases; picks table names.
 - `importPlan.ts`: Decides how to read a file: the `SELECT` that returns its rows with the types its values have, beyond what DuckDB detects.
 - `dataFormats.ts`: File formats by extension and the DuckDB function that reads each.
@@ -92,8 +94,20 @@ DuckDB can be told about separators, but then reads `12.5` as 125 if dots are sa
 ## Storage and Indexes
 
 - OPFS holds the persistent DuckDB database file (`opfs://homebench.db`).
-- IndexedDB stores saved queries, query tabs, history and the dashboard's charts (Dexie).
+- IndexedDB stores saved queries, query tabs, history and the dashboard's charts and filters (Dexie). Backups have all of them but the history and the filters.
 - DuckDB frees the space of a dropped table at the next checkpoint, but only the checkpoint after another change makes the file smaller. `deleteData.ts` makes such a change.
+
+## Upgrading DuckDB
+
+- npm's `latest` tag of `@duckdb/duckdb-wasm` points to a development build, so take a stable version. Builds from 1.33.1-dev34 to dev57, the `latest` of December 2026, keep the saved database in memory without saying so: everything looks fine until the next reload ([#2192](https://github.com/duckdb/duckdb-wasm/issues/2192)). Later ones damage files of more than 1 MB when they are moved ([#2248](https://github.com/duckdb/duckdb-wasm/issues/2248)).
+- A stable version for DuckDB 2.0 is requested in [#2334](https://github.com/duckdb/duckdb-wasm/issues/2334). Its builds have other names, which `duckdbConfig.ts` and `scripts/copy-duckdb.js` have to follow.
+- The next build copies the new engine and downloads the matching extensions.
+- `npm test` runs on the new engine, among others `duckdbWorker.test.ts` for the log that this app repairs. `npm run test:browser` opens a backup made with DuckDB 1.3.2, and one of its own after a reload.
+- Newer versions of DuckDB read the files of older ones, but not always the other way round. People who downloaded a backup cannot return to the version before.
+
+## Times and Time Zones
+
+`loadTimeZones` in `duckdbManager.ts` sets the time zone to UTC when the database is opened. By itself, DuckDB‑WASM guesses a zone from the current offset of the browser, such as `Etc/GMT+5`, which is an hour off for half of the year. Charts, results and `now()` therefore all use UTC.
 
 ## Key Data Flows
 
@@ -241,18 +255,25 @@ See `lib/multitab/README.md` for roles (leader/client), transport, streaming, an
 
 - `chartData` / `chartQuery` / `plotlyTransform` / `chartExportUtils`
   - `profileSource(source, tables)`: Row count and columns of `{ kind: 'table', name }` or `{ kind: 'query', sql }`. `tables` come from the catalog.
-  - `loadChart(source, config, tables, maxPoints)`: The rows of a saved chart. Rejects with a readable reason when its table or a column is gone.
+  - `loadChart(source, config, tables, maxPoints, filters?)`: The rows of a saved chart that pass the filters, and which filters do not apply to it. Rejects with a readable reason when its table or a column is gone.
   - `suggestCharts(columns)`, `suggestDashboard(columns)`, `withChartType(config, type, columns)`, `findMissingField(config, columns)`.
   - `buildChartQuery(source, config, columns, maxPoints)`: SQL that returns one row per mark.
-  - `buildFigure({ table, config, columns, theme, useWebGL })`: `{ data, layout, notes, number? }`. `cardFigure(figure)` fits it into a card.
-  - `exportChart(chart, 'png'|'svg'|'html'|'csv'|'json')`, `exportDashboard(cards, theme)`.
+  - `buildFigure({ table, config, columns, theme, useWebGL })`: `{ data, layout, notes, number?, choicesAt? }`. `cardFigure(figure)` fits it into a card, and `markChosen(figure, choices)` fades the rest. `choicesAt(trace, point)` tells which rows a mark stands for.
+  - `exportChart(chart, 'png'|'svg'|'html'|'csv'|'json')`, `exportDashboard(cards, theme, filters?)`.
+
+- `dashboardFilters`
+  - A filter is `{ column, condition, chartId? }`. The condition is a list of values, or a range of numbers, dates or time buckets, or the last days or months. `chartId` is the chart it was chosen in.
+  - `filterSource(source, columns, filters)`: The source with only the rows that pass. Matches columns by name, or for dates by being the only one.
+  - `resolveLatest(filters, sources)`: Turns “last 30 days” into dates, counted back from the newest date in any of the sources.
+  - `chooseMark(filters, chartId, choices, isAdding)`, `setFilter(filters, target, condition)`: The filters after a click in a chart or a change in the filter bar.
 
 - `dashboardStore`
   - `watchCharts(onChange, onError)`: The charts in order, now and after every change in any tab.
   - `addCharts(charts)`, `updateChart(id, changes)`, `moveChart(id, targetId)`, `removeChart(id)`, `restoreChart(chart)`.
-  - `renameInCharts(rename)`, `followRename(chart, rename)`: Let the saved charts, or one that is not saved, follow a table or columns with new names.
+  - `readFilters()`, `changeFilters(change)`: The filters. Changes made at the same time in several windows all count.
+  - `renameInCharts(rename)`, `followRename(chart, rename)`: Let the saved charts and filters, or a chart that is not saved, follow a table or columns with new names.
 
 ## Notes & Caveats
 
-- All data and coordination remain entirely in‑browser; nothing is uploaded. The network is used only on request: `downloadFile` fetches an address the user entered, and DuckDB loads its Excel extension for the first `.xlsx` file.
+- All data and coordination remain entirely in‑browser; nothing is uploaded. The network is used only on request: `downloadFile` fetches an address the user entered, and DuckDB loads the extensions for JSON, Parquet and Excel from the app's own site when a query needs them. SQL can reach other servers as well, for example by reading a URL or with `INSTALL`.
 - Leader election uses Web Locks; control/data plane currently use `BroadcastChannel` with a simulated `MessagePort` (see multitab docs). Arrow IPC is preferred; JSON fallback is automatic on serialization failure. Write queries are serialized on the leader.
