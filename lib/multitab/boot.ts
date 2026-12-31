@@ -33,6 +33,8 @@ export interface LeadershipHooks {
 
 /** How long either side of a handoff waits for the other before giving up. */
 const HANDOFF_TIMEOUT_MS = 10000;
+/** How long a request waits for a sign of the leader before it is sent anyway. */
+const LEADER_ANSWER_TIMEOUT_MS = 5000;
 
 // =============================================================================
 // GLOBAL STATE
@@ -54,6 +56,8 @@ let leaderReady: Promise<void> | null = null;
 let holdsLeadershipLock = false;
 /** Cancels this tab's queued leadership request. */
 let queuedRequest: AbortController | null = null;
+/** Set while this tab finds out whether anyone leads. */
+let leaderCheck: { promise: Promise<void>; finish: () => void } | null = null;
 /** Resumes leadership if a tab asked for the database but never took it. */
 let handoffTimer: number | null = null;
 /** Take Control request made by this tab, settled once this tab leads. */
@@ -204,6 +208,7 @@ function handleControlMessage(event: MessageEvent<ControlMessage>): void {
 
     case 'connect_ack':
       attachLeaderPort();
+      finishLeaderCheck();
       break;
 
     case 'query':
@@ -224,6 +229,7 @@ function handleControlMessage(event: MessageEvent<ControlMessage>): void {
       failInflightClientQueries();
       // A request sent while the new leader was still taking over went unanswered
       if (leaderPortFactory) channel?.postMessage({ type: 'connect' } satisfies ControlMessage);
+      finishLeaderCheck();
       break;
 
     case 'handoff_request':
@@ -261,6 +267,7 @@ async function startLeader(): Promise<void> {
   failInflightClientQueries();
   leaderPortFactory = null;
   disconnectClient();
+  finishLeaderCheck();
 
   await leaderReady;
   logger.info('Multi-tab system initialized as LEADER');
@@ -308,8 +315,6 @@ function handleConnectionRequest(): void {
   // Queries are handled directly via BroadcastChannel; acknowledging tells the
   // client a leader is listening.
   channel?.postMessage({ type: 'connect_ack' } satisfies ControlMessage);
-
-  logger.info('Client connection acknowledged');
 }
 
 /**
@@ -445,6 +450,34 @@ async function startClient(): Promise<void> {
 }
 
 /**
+ * Resolves once someone who can answer leads, which may be this tab by then. Requests wait
+ * for it, because the lock can be held by a page that was left and is only kept in memory.
+ * Chromium drops such a page when it gets a message, and promotes the next tab in line.
+ */
+export function ensureLeader(): Promise<void> {
+  if (isLeader || !channel) return Promise.resolve();
+  if (!leaderCheck) {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => { resolve = res; });
+    const timer = window.setTimeout(finishLeaderCheck, LEADER_ANSWER_TIMEOUT_MS);
+    leaderCheck = {
+      promise,
+      finish: () => {
+        clearTimeout(timer);
+        resolve();
+      },
+    };
+    channel.postMessage({ type: 'connect' } satisfies ControlMessage);
+  }
+  return leaderCheck.promise;
+}
+
+function finishLeaderCheck(): void {
+  leaderCheck?.finish();
+  leaderCheck = null;
+}
+
+/**
  * Request a dedicated connection from the leader
  */
 function requestLeaderConnection(callback: (port: MessagePort) => void): void {
@@ -526,6 +559,7 @@ export function cleanup(): void {
     handoffTimer = null;
   }
   finishHandoff(new LeaderConnectionError('Multi-tab coordination shut down'));
+  finishLeaderCheck();
 
   queuedRequest?.abort();
   queuedRequest = null;

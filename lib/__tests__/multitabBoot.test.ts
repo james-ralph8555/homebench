@@ -42,11 +42,11 @@ function createLocks() {
 }
 
 /** A tab with modules of its own, as in a separate window */
-async function openTab(openDatabase = async () => {}) {
+async function openTab(openDatabase = async () => {}, closeDatabase = async () => {}) {
   vi.resetModules();
   const boot = await import('../multitab/boot');
   const client = await import('../multitab/client');
-  await boot.boot({ onBecomeLeader: openDatabase, onStepDown: async () => {} });
+  await boot.boot({ onBecomeLeader: openDatabase, onStepDown: closeDatabase });
   return { ...boot, ...client };
 }
 
@@ -88,6 +88,42 @@ describe('starting', () => {
     expect(tabs[0].getMultiTabState().isLeader).toBe(true);
     // As it does after waiting in vain
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('ensureLeader', () => {
+  it('takes over from a page that was left, before a request to it gets lost', async () => {
+    const channel = new BroadcastChannel(DEFAULT_MULTITAB_CONFIG.channelName);
+    let isLeft = false;
+    void navigator.locks.request(DEFAULT_MULTITAB_CONFIG.lockName, {}, () => new Promise<void>((drop) => {
+      channel.onmessage = ({ data }) => {
+        // Chromium drops such a page when it gets a message
+        if (isLeft) drop();
+        else if (data.type === 'connect') channel.postMessage({ type: 'connect_ack' });
+      };
+    }));
+    tabs = [await openTab()];
+    const [tab] = tabs;
+    await tab.ensureLeader();
+    expect(tab.getMultiTabState().isLeader).toBe(false);
+
+    isLeft = true;
+    await tab.ensureLeader();
+    expect(tab.getMultiTabState().isLeader).toBe(true);
+    channel.close();
+  });
+
+  it('waits while the database moves to another tab', async () => {
+    let isMoved: Promise<boolean> | undefined;
+    // Asks at a moment when nobody leads
+    const first = await openTab(undefined, async () => {
+      isMoved = second.ensureLeader().then(() => third.getMultiTabState().isLeader);
+    });
+    const second = await openTab();
+    const third = await openTab();
+    tabs = [first, second, third];
+    await third.requestLeadership();
+    expect(await isMoved).toBe(true);
   });
 });
 

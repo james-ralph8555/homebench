@@ -20,6 +20,7 @@ import { hasThreadingCapabilities } from '@/lib/capabilities';
 import {
   boot,
   cleanup as cleanupMultiTab,
+  ensureLeader,
   getMultiTabState,
   requestLeadership as requestMultiTabLeadership,
 } from './multitab/boot';
@@ -369,13 +370,15 @@ export class DuckDBManager {
   /**
    * This tab's current database state: the open database while it leads, or a
    * handle-less client state. Leadership moves between tabs at runtime (leader
-   * tab closed, Take Control), so callers should not cache the result.
+   * tab closed, Take Control), so callers should not cache the result. If the
+   * leader is gone without telling, this tab may take its place first.
    */
   public async getDatabaseState(): Promise<DatabaseState> {
     if (!this.bootPromise) {
       this.bootPromise = this.bootMultiTab();
     }
     await this.bootPromise;
+    if (!this.leaderPromise) await ensureLeader();
     return this.leaderPromise ?? CLIENT_DATABASE_STATE;
   }
 

@@ -50,7 +50,7 @@ sequenceDiagram
 
 - Election: Web Locks API (`homebench:duckdb`). A booting tab requests the lock with `ifAvailable`; if it gets it, it leads for as long as the tab lives. If Web Locks is unavailable, the tab assumes leadership (fallback).
 - Failover: Every client keeps a queued request for the same lock. When the leader tab closes, crashes, or reloads, the browser grants the lock to exactly one waiting client, which opens the OPFS database and starts serving queries. Queries that reach it while the database is still opening wait for it.
-- Pages that were left: Chromium keeps a page in memory after someone leaves it, with its lock but without running it. A tab that starts then finds the lock taken, and gets it as soon as it queues for it. It stops waiting for an answer to its `connect` at that moment, instead of after 5s.
+- Pages that were left: Chromium keeps a page in memory after someone leaves it, with its lock but without running it. It is dropped when another tab asks for the lock or sends it a message. A tab that starts then stops waiting for an answer to its `connect` as soon as it gets the lock. A tab that has been open sends a `connect` before every request, and every 2s for the status bar (`ensureLeader`). That makes the browser drop the page, and the request goes to whoever leads next, which can be the same tab.
 - In‑flight queries: A new leader broadcasts `leader_changed`; clients reject queries that were sent to the previous leader with `LeaderCrashError` instead of waiting forever. A client that is still waiting for its connection asks for it again, because nobody answers a `connect` that arrives while the lock changes hands.
 - Take Control (`Run queries here` in the status bar): The requesting client posts `handoff_request`. The leader stops running scripts (`DatabaseHandedOverError`), waits up to 5s for other writes, checkpoints and closes its database, then answers `handoff_ready`; the requester steals the lock (`steal: true`) and opens the database. The old leader rejoins as a client, whose requests wait up to 5s for the new leader. If the requester never takes over, the leader reopens its database after 10s.
 - Heartbeats: Leader posts `hb` every 1.5s; clients record `lastHeartbeat` for status display only. Liveness is decided by the lock, not by heartbeats.
@@ -72,6 +72,7 @@ sequenceDiagram
 - Boot/state/cleanup
   - `boot({ onBecomeLeader, onStepDown }, customConfig?)`: Start election + channel; resolves when the role is decided (for the leader, once its database is open). The hooks open/close the database whenever this tab's role changes.
   - `requestLeadership()`: Take Control; resolves once this tab leads.
+  - `ensureLeader()`: Resolves once a tab leads that can answer, or after 5s. `DuckDBManager.getDatabaseState()` calls it, so requests that start there need not.
   - `getMultiTabState()`: `{ isInitialized, isLeader, lastHeartbeat, ... }`.
   - `cleanup()`: Stop timers, cancel the queued lock request, and close the channel. A held leadership lock stays held until the page unloads.
 
