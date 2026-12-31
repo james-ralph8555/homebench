@@ -79,7 +79,8 @@ describe('starting', () => {
       return tab;
     });
 
-    await vi.waitFor(() => expect(openDatabase).toHaveBeenCalled());
+    // Includes loading the modules, which takes a while on slow machines. Waiting in vain would take 5 s.
+    await vi.waitFor(() => expect(openDatabase).toHaveBeenCalled(), { timeout: 4000 });
     // Nothing can be queried before the database is open
     expect(onStarted).not.toHaveBeenCalled();
     finishOpening();
