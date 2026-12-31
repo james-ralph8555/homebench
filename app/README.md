@@ -61,7 +61,7 @@ Requires WebAssembly and modern JavaScript features. The modernization roadmap t
 - JSON size: DuckDB’s default `maximum_object_size` is 16MB; ingestion raises this to 100MB for `read_json_auto`, but very large objects can still fail.
 - Remote data: Requires appropriate CORS headers.
 - DB connections: Direct server DB connections are not supported in-browser.
-- Threading: Single‑threaded wherever OPFS is available, because threads cannot share its file handles.
+- Threading: Single‑threaded, because DuckDB's build with threads can neither use OPFS nor load extensions.
 
 ## WebAssembly + Next.js Config
 

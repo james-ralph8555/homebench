@@ -16,17 +16,14 @@ const repository = path.join(target, 'extensions');
 /** The same commit should always give the same site, whatever DuckDB's server has by then. */
 const checksumFile = path.join(__dirname, 'duckdb-extensions.sha256');
 
-// For old browsers, for all current ones, and with threads
+// For old browsers, and for all current ones
 const ENGINE_FILES = [
   'duckdb-mvp.wasm',
   'duckdb-browser-mvp.worker.js',
   'duckdb-eh.wasm',
   'duckdb-browser-eh.worker.js',
-  'duckdb-coi.wasm',
-  'duckdb-browser-coi.worker.js',
-  'duckdb-browser-coi.pthread.worker.js',
 ];
-const PLATFORMS = ['wasm_mvp', 'wasm_eh', 'wasm_threads'];
+const PLATFORMS = ['wasm_mvp', 'wasm_eh'];
 
 /** The version of DuckDB inside the engine, such as v1.4.3. The engine asks for its extensions under it. */
 async function readDuckDBVersion() {
@@ -60,6 +57,12 @@ async function main() {
   const [known] = fs.existsSync(repository) ? fs.readdirSync(repository) : [];
   const duckdbVersion = known ?? await readDuckDBVersion();
   const files = PLATFORMS.flatMap((platform) => extensions.map((name) => `${duckdbVersion}/${platform}/${name}.duckdb_extension.wasm`));
+  // What an earlier version of this list left behind would be uploaded as well
+  const wanted = new Set([...ENGINE_FILES.map((name) => path.join(target, name)), ...files.map((file) => path.join(repository, file))]);
+  for (const entry of fs.readdirSync(target, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    if (entry.isFile() && !wanted.has(file)) fs.rmSync(file);
+  }
   const missing = files.filter((file) => !fs.existsSync(path.join(repository, file)));
   await Promise.all(missing.map((file) => download(`https://extensions.duckdb.org/${file}`, path.join(repository, file))));
 

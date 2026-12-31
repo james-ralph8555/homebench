@@ -331,19 +331,6 @@ export function getCapabilityDescriptions(): Array<{
 }
 
 /**
- * Check if threading capabilities are available for DuckDB WASM
- *
- * Threading requires:
- * - SharedArrayBuffer (only available with COOP/COEP headers)
- *
- * @returns true if threading can be enabled
- */
-export function hasThreadingCapabilities(): boolean {
-  const report = getCapabilityReport();
-  return report.capabilities.threading?.available ?? false;
-}
-
-/**
  * Capability detector singleton for cached detection results
  *
  * Caches the capability report since capabilities don't change

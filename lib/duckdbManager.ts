@@ -16,7 +16,6 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { logger } from '@/lib/logger';
 import { EXTENSION_REPOSITORY, OWN_EXTENSIONS, selectBundle } from '@/lib/duckdbConfig';
-import { hasThreadingCapabilities } from '@/lib/capabilities';
 import {
   boot,
   cleanup as cleanupMultiTab,
@@ -118,13 +117,12 @@ const toAbsolute = (path: string) => new URL(path, window.location.origin).href;
 
 /** The addresses of the engine build this browser should run. */
 function getDuckDbBundle(): duckdb.DuckDBBundle {
-  // The threaded engine cannot use the saved database: browsers do not let threads share its file handle
-  const { name, bundle } = selectBundle(hasThreadingCapabilities() && !isOpfsSupported());
+  const { name, bundle } = selectBundle();
   logger.info(`DuckDB bundle selected: ${name}`);
   return {
     mainModule: toAbsolute(bundle.mainModule),
     mainWorker: toAbsolute(bundle.mainWorker),
-    pthreadWorker: bundle.pthreadWorker && toAbsolute(bundle.pthreadWorker),
+    pthreadWorker: null,
   };
 }
 

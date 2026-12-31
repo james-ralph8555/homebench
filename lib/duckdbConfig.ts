@@ -13,24 +13,13 @@ const BASE_URL = `/duckdb/${packageJson.dependencies['@duckdb/duckdb-wasm']}`;
 export const OWN_EXTENSIONS: readonly string[] = extensions;
 export const EXTENSION_REPOSITORY = `${BASE_URL}/extensions`;
 
-interface Bundle {
-  mainModule: string;
-  mainWorker: string;
-  pthreadWorker: string | null;
-}
-
+/** DuckDB also has a build with threads, but it can neither save the database nor load extensions. */
 const BUNDLES = {
   /** Works everywhere */
-  mvp: { mainModule: `${BASE_URL}/duckdb-mvp.wasm`, mainWorker: `${BASE_URL}/duckdb-browser-mvp.worker.js`, pthreadWorker: null },
+  mvp: { mainModule: `${BASE_URL}/duckdb-mvp.wasm`, mainWorker: `${BASE_URL}/duckdb-browser-mvp.worker.js` },
   /** With SIMD, which all current browsers support */
-  eh: { mainModule: `${BASE_URL}/duckdb-eh.wasm`, mainWorker: `${BASE_URL}/duckdb-browser-eh.worker.js`, pthreadWorker: null },
-  /** With threads, which need the COOP and COEP headers */
-  coi: {
-    mainModule: `${BASE_URL}/duckdb-coi.wasm`,
-    mainWorker: `${BASE_URL}/duckdb-browser-coi.worker.js`,
-    pthreadWorker: `${BASE_URL}/duckdb-browser-coi.pthread.worker.js`,
-  },
-} satisfies Record<string, Bundle>;
+  eh: { mainModule: `${BASE_URL}/duckdb-eh.wasm`, mainWorker: `${BASE_URL}/duckdb-browser-eh.worker.js` },
+};
 
 /** The build nearly every browser runs, for the page to download ahead of time */
 export const PRELOADED_BUNDLE = BUNDLES.eh;
@@ -39,7 +28,7 @@ export const PRELOADED_BUNDLE = BUNDLES.eh;
 const SIMD_MODULE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
 
 /** The fastest build this browser can run. */
-export function selectBundle(canThread: boolean): { name: keyof typeof BUNDLES; bundle: Bundle } {
-  const name = canThread ? 'coi' : typeof WebAssembly !== 'undefined' && WebAssembly.validate(SIMD_MODULE) ? 'eh' : 'mvp';
+export function selectBundle() {
+  const name = typeof WebAssembly !== 'undefined' && WebAssembly.validate(SIMD_MODULE) ? 'eh' : 'mvp';
   return { name, bundle: BUNDLES[name] };
 }
